@@ -1,7 +1,7 @@
 import AppKit
 
 let shaderURL = Bundle.main.url(forResource: "Shaders", withExtension: "metal")
-    ?? URL(fileURLWithPath: "Resources/Shaders.metal")
+    ?? URL(fileURLWithPath: "EmberPeak/Shaders.metal")
 
 if CommandLine.arguments.contains("--snapshot") {
     exit(Snapshot.runCommandLine(CommandLine.arguments, shaderURL: shaderURL))

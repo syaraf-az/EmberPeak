@@ -7,9 +7,13 @@ All geometry, textures and motion are generated in code.
 
 ## Build and run
 
-Needs an Apple silicon Mac, macOS 15 or later, and Xcode or its Command Line Tools (`xcode-select --install`).
+Needs an Apple silicon Mac, macOS 15 or later, and Xcode 16 or later.
+
+Open `EmberPeak.xcodeproj` and press Run, or from a terminal:
 
     ./build.sh && open build/EmberPeak.app
+
+Run uses the Release configuration, because generating the scene takes over ten seconds in Debug.
 
 It replaces your desktop picture with a matching still (see [Still wallpaper](#still-wallpaper)). To go back, untick
 "Matching Still Wallpaper" in its menu and pick your own in System Settings.
@@ -28,7 +32,7 @@ It uses the cursor position and left mouse clicks only, so it needs no permissio
 60 fps, 40 fps on battery while the cursor rests (120 Hz displays only), 24 fps in Low Power Mode. Snow and embers get motion blur to match the rate. Drawing stops when windows cover the
 desktop, the display sleeps or the screen is locked. On battery the scene is drawn at 80% resolution.
 
-When frames reach the screen late because the GPU is busy, `Sources/Governor.swift` lowers the resolution on every display
+When frames reach the screen late because the GPU is busy, `EmberPeak/Governor.swift` lowers the resolution on every display
 (down to 50%), then the frame rate, and climbs back when there is room. The level is remembered per set of displays.
 
 ## Still wallpaper
@@ -51,7 +55,7 @@ preference (`AerialManifestLocalPathOverride` in `com.apple.wallpaper.aerial`) p
 entry added. Nothing of Apple's is changed. After a macOS update the tick disappears: click once to rebuild the copy, so
 new Apple aerials show up too. Adding or removing restarts Apple's two wallpaper processes, so the desktop may flash.
 
-The video has to be HEVC with temporal layers (`NumberOfTemporalLayers` in `Sources/Recorder.swift`). Apple's player slows
+The video has to be HEVC with temporal layers (`NumberOfTemporalLayers` in `EmberPeak/Recorder.swift`). Apple's player slows
 an aerial to a stop by dropping layers; without them it plays once, logs `VideoSampleReadingErrors Code=4` and stays black.
 
 If the lock screen looks frozen, check **Show on all Spaces** in System Settings > Wallpaper first. macOS shows the wallpaper
@@ -62,13 +66,15 @@ Turn "Matching Still Wallpaper" off while using the aerial, or the app will set 
 
 ## Layout
 
-- `Sources/Scene.swift`: terrain, ledge, rocks, logs, trees
-- `Sources/Snow.swift`: snow levels and the Auto cycle (4 minutes per level, 1 minute to change)
-- `Sources/Simulation.swift`: camera, wind, fire, snow, embers, input reactions
-- `Sources/Renderer.swift`, `Resources/Shaders.metal`: drawing. Shaders compile at launch, so no Metal toolchain is needed.
-- `Sources/StillWallpaper.swift`: the matching system wallpaper
-- `Sources/LockScreen.swift`, `Sources/Recorder.swift`: the lock screen entry and its video
-- `Sources/App.swift`: desktop window, menu, pausing
+- `EmberPeak.xcodeproj`: the Xcode project. The version number is in the target's build settings.
+- `EmberPeak/Scene.swift`: terrain, ledge, rocks, logs, trees
+- `EmberPeak/Snow.swift`: snow levels and the Auto cycle (4 minutes per level, 1 minute to change)
+- `EmberPeak/Simulation.swift`: camera, wind, fire, snow, embers, input reactions
+- `EmberPeak/Renderer.swift`, `EmberPeak/Shaders.metal`: drawing. Shaders compile at launch, so no Metal toolchain is needed;
+  the project copies the file as text instead of compiling it.
+- `EmberPeak/StillWallpaper.swift`: the matching system wallpaper
+- `EmberPeak/LockScreen.swift`, `EmberPeak/Recorder.swift`: the lock screen entry and its video
+- `EmberPeak/App.swift`: desktop window, menu, pausing
 
 ## Checking changes
 
