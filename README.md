@@ -83,6 +83,7 @@ Turn "Matching Still Wallpaper" off while using the aerial, or the app will set 
 - `EmberPeak/StillWallpaper.swift`: the matching system wallpaper
 - `EmberPeak/LockScreen.swift`, `EmberPeak/Recorder.swift`: the lock screen entry and its video
 - `EmberPeak/App.swift`: desktop window, menu, pausing
+- `tools/make-icon.swift`: draws the app icon. After changing it, run `swift tools/make-icon.swift` to update `EmberPeak/Assets.xcassets`.
 
 ## Checking changes
 
