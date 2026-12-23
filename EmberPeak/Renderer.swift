@@ -110,7 +110,7 @@ final class Renderer {
     init(shared: SharedResources, sim: Simulation = Simulation()) {
         self.shared = shared
         self.sim = sim
-        let len = MemoryLayout<Particle>.stride * (Simulation.maxFlakes + Simulation.maxEmbers)
+        let len = MemoryLayout<Particle>.stride * (Simulation.maxFlakes + Simulation.maxEmbers) * 2     // twice, for the ending
         particleBuffers = (0..<3).map { _ in shared.device.makeBuffer(length: len, options: .storageModeShared)! }
     }
 
@@ -149,8 +149,7 @@ final class Renderer {
         u.sunDir = F4(SceneData.sunDir, 0)
         u.firePos = F4(sim.firePos, sim.fireIntensity)
         u.wind = F4(sim.wind, sim.stoke)
-        let flame = sim.flameHome
-        u.misc = F4(Float(shared.occluderCount), flame.blend, flame.time, 0)
+        u.misc = F4(Float(shared.occluderCount), sim.ending?.blend ?? 0, sim.ending?.time ?? 0, 0)
 
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = msaa

@@ -12,13 +12,17 @@ struct Uniforms {
     float4 sunDir;
     float4 firePos;   // xyz of the light, w = flickering intensity
     float4 wind;      // xyz, w = stoke amount 0...1
-    float4 misc;      // x = occluder count, y = how far the flame has settled into its opening shape, z = time of that shape
+    float4 misc;      // x = occluder count, y = how far the scene has turned into the ending, z = the ending's time
 };
 
 constexpr sampler rep(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
 constexpr sampler lin(filter::linear, address::clamp_to_edge);
 
 static float ss(float a, float b, float x) { return smoothstep(a, b, x); }
+
+// While quitting, everything driven by time is worked out for both the live scene and the ending, then blended.
+struct Clock { float now, end, blend; };
+static Clock clockOf(constant Uniforms& u) { return { u.camPos.w, u.misc.z, u.misc.y }; }
 
 static float hash1(float2 p) {
     float3 q = fract(float3(p.xyx) * 0.1031);
@@ -83,10 +87,7 @@ vertex FSOut fullscreenVS(uint id [[vertex_id]]) {
     return o;
 }
 
-fragment float4 skyFS(FSOut in [[stage_in]], constant Uniforms& u [[buffer(0)]], texture2d<float> nt [[texture(0)]]) {
-    float2 ndc = float2(in.uv.x * 2 - 1, 1 - in.uv.y * 2);
-    float3 d = normalize(u.camFwd.xyz + u.camRight.xyz * ndc.x * u.camRight.w + u.camUp.xyz * ndc.y * u.camUp.w);
-    float time = u.camPos.w;
+static float3 skyColor(float3 d, float time, constant Uniforms& u, texture2d<float> nt) {
     float3 col = skyGradient(d, u.sunDir.xyz);
     float az = atan2(d.x, -d.z), el = d.y;
 
@@ -122,6 +123,15 @@ fragment float4 skyFS(FSOut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         c = mix(c, skyGradient(d, u.sunDir.xyz), 0.25 + 0.55 * (1 - ss(0.0, 0.16, el)));
         col = mix(col, c, a * (0.95 - 0.15 * k));
     }
+    return col;
+}
+
+fragment float4 skyFS(FSOut in [[stage_in]], constant Uniforms& u [[buffer(0)]], texture2d<float> nt [[texture(0)]]) {
+    float2 ndc = float2(in.uv.x * 2 - 1, 1 - in.uv.y * 2);
+    float3 d = normalize(u.camFwd.xyz + u.camRight.xyz * ndc.x * u.camRight.w + u.camUp.xyz * ndc.y * u.camUp.w);
+    Clock k = clockOf(u);
+    float3 col = skyColor(d, k.now, u, nt);
+    if (k.blend > 0) col = mix(col, skyColor(d, k.end, u, nt), k.blend);
     return float4(dusk(col), 1);
 }
 
@@ -137,18 +147,23 @@ static float billowLod(texture2d<float> t, float2 p, int oct, float lod) {
     return s / n;
 }
 
-static float cloudTop(texture2d<float> nt, float2 xz, float time, float base, float amp, int oct, float lod) {
+static float cloudTopAt(texture2d<float> nt, float2 xz, float time, float base, float amp, int oct, float lod) {
     float2 q = xz / 430.0 + float2(time * 0.009, time * 0.003);
     float calm = 0.10 + 0.90 * exp(-length(xz) / 1500.0);      // far puffs flatten into mist instead of shimmering
     float big = nt.sample(rep, q * 0.27 / 32.0, level(0)).w - 0.5;
     return base + clamp((billowLod(nt, q, oct, lod) - 0.42) * 1.35 + big * 1.5, -1.0, 1.0) * amp * calm;
 }
 
+static float cloudTop(texture2d<float> nt, float2 xz, Clock k, float base, float amp, int oct, float lod) {
+    float h = cloudTopAt(nt, xz, k.now, base, amp, oct, lod);
+    return k.blend > 0 ? mix(h, cloudTopAt(nt, xz, k.end, base, amp, oct, lod), k.blend) : h;
+}
+
 // MARK: Air: haze and the sea of clouds filling the valley
 
 static float3 applyAir(float3 col, float3 P, constant Uniforms& u, texture2d<float> nt) {
     float3 cam = u.camPos.xyz;
-    float time = u.camPos.w;
+    Clock time = clockOf(u);
     float3 v = P - cam;
     float dist = length(v);
     float3 dir = v / dist;
@@ -231,14 +246,21 @@ fragment float4 terrainFS(TOut in [[stage_in]], constant Uniforms& u [[buffer(0)
 struct PV { float4 p; float4 n; float4 c; };
 struct POut { float4 pos [[position]]; float3 wp; float3 n; float ao; float4 c; float mat [[flat]]; };
 
+// how far a branch swings in x and bobs in y at time t
+static float2 sway(float t, float ph, float y) {
+    return float2(0.35 + 0.25 * sin(t * 0.7 + ph) + 0.12 * sin(t * 2.3 + ph * 1.7), sin(t * 1.9 + ph * 3 + y));
+}
+
 vertex POut propVS(uint id [[vertex_id]], const device PV* v [[buffer(1)]], constant Uniforms& u [[buffer(0)]]) {
     POut o; PV i = v[id]; float3 p = i.p.xyz;
     if (i.c.w > 0) {
-        float t = u.camPos.w, ph = i.c.z + p.x * 0.35;
-        float breeze = 0.35 + 0.25 * sin(t * 0.7 + ph) + 0.12 * sin(t * 2.3 + ph * 1.7);
-        p.x += i.c.w * (u.wind.x * 0.55 + breeze * 0.8);
+        Clock k = clockOf(u);
+        float ph = i.c.z + p.x * 0.35;
+        float2 s = sway(k.now, ph, p.y);
+        if (k.blend > 0) s = mix(s, sway(k.end, ph, p.y), k.blend);
+        p.x += i.c.w * (u.wind.x * 0.55 + s.x * 0.8);
         p.z += i.c.w * u.wind.z * 0.4;
-        p.y += i.c.x * i.c.w * 0.25 * sin(t * 1.9 + ph * 3 + p.y);
+        p.y += i.c.x * i.c.w * 0.25 * s.y;
     }
     o.pos = u.viewProj * float4(p, 1); o.wp = p; o.n = i.n.xyz; o.ao = i.n.w; o.c = i.c; o.mat = i.p.w;
     return o;
@@ -265,13 +287,17 @@ static float3 firelight(float3 P, float3 N, float soft, constant Uniforms& u, co
     return c + float3(0.20, 0.085, 0.025) * saturate(v);
 }
 
+static float logGlow(texture2d<float> nt, float4 c, float t) { return ss(0.50, 0.66, fbm(nt, float2(c.z * 9.0, c.y * 6.0) + t * 0.05, 3)); }
+static float coalGlow(texture2d<float> nt, float2 xz, float t) { return ss(0.36, 0.60, fbm(nt, xz * 16.0 + float2(t * 0.11, -t * 0.07), 3)); }
+static float glitter(float h, float3 V, float t) { return ss(0.90, 1.0, sin(h * 400 + t * 1.3 + dot(V.xz, float2(60, 47)))); }
+
 fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]], const device float4* occ [[buffer(2)]],
                        texture2d<float> nt [[texture(0)]]) {
     float3 P = in.wp, N = normalize(in.n), V = normalize(u.camPos.xyz - P);
     int m = int(in.mat + 0.5);
     float n1 = fbm(nt, (P.xz + P.y * 0.7) * 2.2, 4) - 0.5;
     float n2 = fbm(nt, float2(P.x + P.z, P.y * 0.6) * 7.0, 3) - 0.5;
-    float t = u.camPos.w;
+    Clock k = clockOf(u);
 
     const float3 snowUp = float3(0.60, 0.69, 0.95), snowSide = float3(0.38, 0.47, 0.78);
     float3 alb = 1, base; float snow = 0, soft = 0.25, glowing = 0;
@@ -292,7 +318,11 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         base = mix(float3(0.20, 0.15, 0.22), float3(0.38, 0.29, 0.34), ss(0.44, 0.52, grain));
         base = mix(base, float3(0.085, 0.07, 0.10), in.c.x);
         snow = (1 - ss(0.1, 0.3, in.c.x)) * ss(0.58, 0.66, N.y + n1 * 0.5);
-        if (in.c.x > 0.9) glowing = ss(0.50, 0.66, fbm(nt, float2(in.c.z * 9.0, in.c.y * 6.0) + t * 0.05, 3)) * (1 - ss(0.35, 0.85, in.c.y));
+        if (in.c.x > 0.9) {
+            glowing = logGlow(nt, in.c, k.now);
+            if (k.blend > 0) glowing = mix(glowing, logGlow(nt, in.c, k.end), k.blend);
+            glowing *= 1 - ss(0.35, 0.85, in.c.y);
+        }
     } else if (m == 3) {                            // cut ends
         float ring = sin(in.c.y * 26.0 + n1 * 3);
         base = mix(float3(0.42, 0.33, 0.36), float3(0.56, 0.45, 0.44), ss(-0.1, 0.3, ring));
@@ -305,8 +335,8 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         base *= 0.9 + 0.2 * in.c.y;
         snow = (1 - ss(0.70, 0.76, hem + n2 * 0.9)) * 0.95; soft = 0.45;
     } else {                                        // coals
-        float g = fbm(nt, P.xz * 16.0 + float2(t * 0.11, -t * 0.07), 3);
-        base = float3(0.10, 0.06, 0.08); glowing = ss(0.36, 0.60, g);
+        base = float3(0.10, 0.06, 0.08); glowing = coalGlow(nt, P.xz, k.now);
+        if (k.blend > 0) glowing = mix(glowing, coalGlow(nt, P.xz, k.end), k.blend);
     }
 
     float upN = N.y + n1 * 0.10;
@@ -328,8 +358,9 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         // snow glitter
         if (snow > 0.5) {
             float2 g = P.xz * 42.0, gi = floor(g);
-            float h = hash1(gi), blink = sin(h * 400 + t * 1.3 + dot(V.xz, float2(60, 47)));
-            amb += ss(0.90, 1.0, blink) * step(0.93, h) * (1 - ss(0.10, 0.22, length(fract(g) - 0.5))) * 0.55 * (1 - ss(4, 11, camD));
+            float h = hash1(gi), blink = glitter(h, V, k.now);
+            if (k.blend > 0) blink = mix(blink, glitter(h, V, k.end), k.blend);
+            amb += blink * step(0.93, h) * (1 - ss(0.10, 0.22, length(fract(g) - 0.5))) * 0.55 * (1 - ss(4, 11, camD));
         }
     } else {
         float lit = ss(0.18, 0.30, dot(N, u.sunDir.xyz));
@@ -374,10 +405,11 @@ static float3 flameLayers(texture2d<float> nt, float2 uv, float t, float lean) {
 }
 
 fragment float4 flameFS(QOut in [[stage_in]], constant Uniforms& u [[buffer(0)]], texture2d<float> nt [[texture(0)]]) {
-    float t = u.camPos.w, lean = clamp(u.wind.x * 0.30, -0.9, 0.9);
+    Clock k = clockOf(u);
+    float lean = clamp(u.wind.x * 0.30, -0.9, 0.9);
     float2 uv = in.uv;
-    float3 f = flameLayers(nt, uv, t, lean);
-    if (u.misc.y > 0) f = mix(f, flameLayers(nt, uv, u.misc.z, lean), u.misc.y);
+    float3 f = flameLayers(nt, uv, k.now, lean);
+    if (k.blend > 0) f = mix(f, flameLayers(nt, uv, k.end, lean), k.blend);
     float back = f.x, mid = f.y, core = f.z;
     float e = 0.045;
     float4 c = float4(0);

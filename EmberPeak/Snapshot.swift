@@ -38,7 +38,7 @@ enum Snapshot {
         try png.write(to: url)
     }
 
-    /// EmberPeak --check-start: compares the still with the live scene as it starts and as it settles before quitting.
+    /// EmberPeak --check-start: compares the still with the live scene as it starts and as it ends when quitting.
     static func checkStart(shaderURL: URL) -> Int32 {
         guard let shared = try? SharedResources(shaderURL: shaderURL) else { print("setup failed"); return 1 }
         let w = 1728, h = 1117, aspect = Float(w) / Float(h)
@@ -68,11 +68,11 @@ enum Snapshot {
         live.cursor = nil
         last = pixels(live, 1)
         print(String(format: "quitting: %.2f away from the still", diff(still, last)))
-        let n = Int(WallpaperView.settleTime * 60)
+        live.ending = Ending(snow: 0.6, aspect: aspect, frozen: false)
+        let n = Int(Ending.length * 60)
         for i in 1...n {
-            let k = smooth(0, 1, Float(i) / Float(n))
-            live.settle = max(k, 1e-5)
-            live.step(1.0 / 60, aspect: aspect, pace: 1 - k)
+            live.ending?.play(to: Double(i) / 60)
+            live.step(1.0 / 60, aspect: aspect)
             if i <= 2 || i % 17 == 0 || i % 17 == 16 {
                 let p = pixels(live, 1)
                 if i <= 2 || i % 17 == 0 { print(String(format: "%.2fs change per frame %.3f, from still %.2f", Double(i) / 60, diff(last, p), diff(still, p))) }

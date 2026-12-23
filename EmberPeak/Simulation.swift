@@ -45,24 +45,27 @@ final class Simulation {
     /// Cursor in -1...1 on this display, or nil when it is on another one.
     var cursor: F2?
 
-    /// What has to line up for the scene to sit exactly over the still.
-    private struct Pose {
+    /// What the camera, wind and fire are doing at one moment.
+    struct Pose {
         var look = F2(0, 0), breathe = F2(0, 0), wind = F3(0, 0, 0), firePos = F3(0, 0, 0)
-        var stoke: Float = 0, fire: Float = 1, time: Float = 0
+        var stoke: Float = 0, fire: Float = 1
+
+        func mixed(with b: Pose, _ k: Float) -> Pose {
+            Pose(look: look + (b.look - look) * k, breathe: breathe + (b.breathe - breathe) * k, wind: wind + (b.wind - wind) * k,
+                 firePos: firePos + (b.firePos - firePos) * k, stoke: stoke + (b.stoke - stoke) * k, fire: fire + (b.fire - fire) * k)
+        }
     }
-    private var home: Pose?, settleFrom: Pose?
+    private(set) var pose: Pose {
+        get { Pose(look: look, breathe: breathe, wind: wind, firePos: firePos, stoke: stoke, fire: fireIntensity) }
+        set { (look, breathe, wind, firePos, stoke, fireIntensity) = (newValue.look, newValue.breathe, newValue.wind, newValue.firePos, newValue.stoke, newValue.fire) }
+    }
     private var breathe = F2(0, 0)
     /// Locks the camera to the opening pose, for recording.
     var pinned = false
-    /// 0...1: how far the scene has glided back to the opening pose. Set while quitting.
-    var settle: Float = 0 {
-        didSet { if settle > 0, settleFrom == nil { settleFrom = pose } }
-    }
-    private var pose: Pose {
-        Pose(look: look, breathe: breathe, wind: wind, firePos: firePos, stoke: stoke, fire: fireIntensity, time: time)
-    }
-    /// The flame's outline comes from the clock, which can't glide back, so the shader blends it into the opening one.
-    var flameHome: (time: Float, blend: Float) { home.map { ($0.time, settle) } ?? (0, 0) }
+    /// Set while quitting. The scene turns into it as it plays.
+    var ending: Ending?
+    /// The scene's own pose, kept apart from the blended one that is shown while quitting.
+    private var own: Pose?
 
     private var look = F2(0, 0), lookVel = F2(0, 0), lastCursor: F2?, cursorVel = F2(0, 0), gust = F3(0, 0, 0)
     private var flakes: [Flake] = [], embers: [Ember] = []
@@ -85,11 +88,11 @@ final class Simulation {
     static let openingTime: Float = 5
 
     /// The scene always opens on this exact moment, which is also what the still wallpaper shows.
-    static func opening(snow: Float, aspect: Float) -> Simulation {
+    /// `ticksBefore` stops that many steps short of it.
+    static func opening(snow: Float, aspect: Float, ticksBefore: Int = 0) -> Simulation {
         let s = Simulation()
         s.snowTarget = snow; s.snowAmount = snow
-        for _ in 0..<Int(openingTime * 60) { s.step(1.0 / 60, aspect: aspect) }
-        s.home = s.pose
+        for _ in 0..<(Int(openingTime * 60) - ticksBefore) { s.step(1.0 / 60, aspect: aspect) }
         s.shutter = 0       // the still is sharp, and so is the first live frame
         return s
     }
@@ -124,10 +127,11 @@ final class Simulation {
     // MARK: Step
 
     /// How long the "shutter" stays open: half a frame, so snow and embers blur more at lower frame rates and look fluid.
-    private var shutter: Float = 0
+    var shutter: Float = 0
 
     /// `pace` eases the world from frozen (0) to full speed (1); the cursor's influence fades in with it.
     func step(_ real: Float, aspect: Float, pace: Float = 1) {
+        if let own { pose = own }
         let dt = real * pace
         shutter = dt * 0.5
         snowAmount += max(-dt * 0.2, min(dt * 0.2, snowTarget - snowAmount))
@@ -145,14 +149,9 @@ final class Simulation {
         fireIntensity = flick * (1 + 0.75 * stoke)
         firePos = SceneData.fire + F3(0.05 * noise(time * 3.1, 1.5) + wind.x * 0.05, 0.46 + 0.05 * noise(time * 3.7, 6.5) + 0.12 * stoke, 0.05 * noise(time * 2.9, 2.5))
 
-        if let a = settleFrom, let b = home {
-            let k = settle
-            look = a.look + (b.look - a.look) * k
-            breathe = a.breathe + (b.breathe - a.breathe) * k
-            wind = a.wind + (b.wind - a.wind) * k
-            firePos = a.firePos + (b.firePos - a.firePos) * k
-            stoke = a.stoke + (b.stoke - a.stoke) * k
-            fireIntensity = a.fire + (b.fire - a.fire) * k
+        if let ending {
+            own = pose
+            pose = pose.mixed(with: ending.pose, ending.blend)
             aim(aspect: aspect)
         }
 
@@ -257,18 +256,25 @@ final class Simulation {
         embers.removeAll { $0.life >= $0.span }
     }
 
-    /// Writes draw data and returns the particle count.
+    /// Writes draw data and returns the particle count. While quitting, the ending's snow and embers fade in over these.
     func write(to out: UnsafeMutablePointer<Particle>) -> Int {
+        guard let ending else { return write(to: out, opacity: 1, lag: 0) }
+        let n = ending.blend < 1 ? write(to: out, opacity: 1 - ending.blend, lag: 0) : 0
+        return n + ending.write(to: out + n)
+    }
+
+    /// `lag` draws everything that many seconds behind the latest step.
+    func write(to out: UnsafeMutablePointer<Particle>, opacity: Float, lag: Float) -> Int {
         var n = 0
-        let edge = flakeEdge
+        let edge = flakeEdge, time = time - lag
         for i in 0..<flakeCount {
-            let f = flakes[i], a = f.a * min(1, (edge - Float(i)) / Self.fading)
-            out[n] = Particle(p: F4(f.p, f.r), c: F4(0.90, 0.93, 1.0, a), smear: F4(f.v * shutter, 0)); n += 1
+            let f = flakes[i], a = f.a * min(1, (edge - Float(i)) / Self.fading) * opacity
+            out[n] = Particle(p: F4(f.p - f.v * lag, f.r), c: F4(0.90, 0.93, 1.0, a), smear: F4(f.v * shutter, 0)); n += 1
         }
         for e in embers {
             let k = e.life / e.span, fade = min(1, (1 - k) * 2.2) * (0.75 + 0.25 * sin(e.phase + time * 11))
             let hot = F3(2.4, 1.5, 0.62), cool = F3(1.7, 0.42, 0.12)
-            out[n] = Particle(p: F4(e.p, e.r * (1 - 0.4 * k)), c: F4(hot + (cool - hot) * min(1, k * 1.6), -max(fade, 0.001)), smear: F4(e.v * shutter, 0)); n += 1
+            out[n] = Particle(p: F4(e.p - e.v * lag, e.r * (1 - 0.4 * k)), c: F4(hot + (cool - hot) * min(1, k * 1.6), -max(fade * opacity, 0.001)), smear: F4(e.v * shutter, 0)); n += 1
         }
         return n
     }

@@ -41,14 +41,14 @@ final class WallpaperView: MTKView, MTKViewDelegate {
     /// Skipping a few frames empties the queue, so a new quality setting starts without the old backlog.
     var skip = 0
     private var lastShown = (time: 0.0, fps: 0)
-    private var revealed: Double?, settleStart: Double?, settlePace: Float = 1, lastPace: Float = 0
-    static let settleTime = 1.7
+    private var revealed: Double?, endingStart: Double?, lastPace: Float = 0
     var isLive: Bool { revealed != nil }
 
-    /// Glide back to the still's camera position while the world slows to a stop.
-    func settle(frozen: Bool) {
-        settlePace = frozen ? 0 : lastPace
-        settleStart = CACurrentMediaTime()
+    /// Play the ending, which stops on the still.
+    func end(snow: Float, frozen: Bool) {
+        renderer.sim.ending = Ending(snow: snow, aspect: Float(bounds.width / bounds.height), frozen: frozen)
+        if frozen { lastPace = 0 }
+        endingStart = CACurrentMediaTime()
         resumeClock()
         isPaused = false
     }
@@ -77,10 +77,10 @@ final class WallpaperView: MTKView, MTKViewDelegate {
             renderer.sim.cursor = s.frame.contains(m) ? Self.ndc(m, s.frame) : nil
         }
         // On battery, ease off while there is nothing to react to. 40 only divides evenly into a 120 Hz display.
-        let reacting = settleStart != nil || now - lastMoved < 2.5 || renderer.sim.stoke > 0.15
+        let reacting = endingStart != nil || now - lastMoved < 2.5 || renderer.sim.stoke > 0.15
         let calm = (window?.screen?.maximumFramesPerSecond ?? 60) % 40 == 0 ? 40 : 60
         let governor = renderer.shared.governor
-        let fps = saver && settleStart == nil ? 24 : governor.lowRate ? (calm == 40 ? 40 : 30) : onBattery && !reacting ? calm : 60
+        let fps = saver && endingStart == nil ? 24 : governor.lowRate ? (calm == 40 ? 40 : 30) : onBattery && !reacting ? calm : 60
         if fps != preferredFramesPerSecond { preferredFramesPerSecond = fps }
         renderer.renderScale = min(saver ? 0.5 : onBattery ? 0.8 : 1, governor.scale)
 
@@ -92,16 +92,15 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         }
         var pace = revealed.map { Self.pace(after: now - $0) } ?? 0
         pace *= smooth(0, 0.6, Float(now - wokeAt))
-        if let s = settleStart {
-            let k = smooth(0, Float(Self.settleTime), Float(now - s))
+        if let s = endingStart {
             renderer.sim.cursor = nil
-            renderer.sim.settle = max(k, 1e-5)
-            pace = settlePace * (1 - k)
+            renderer.sim.ending?.play(to: now - s)
+            pace = lastPace         // carries on as it was while it fades into the ending
         }
         lastPace = pace
         renderer.sim.step(dt, aspect: Float(drawableSize.width / drawableSize.height), pace: pace)
         renderer.draw(to: drawable.texture, commandBuffer: cb)
-        if revealed != nil, settleStart == nil {
+        if revealed != nil, endingStart == nil {
             cb.addCompletedHandler { [weak self] cb in
                 let start = cb.gpuStartTime, end = cb.gpuEndTime
                 DispatchQueue.main.async { self?.renderer.shared.governor.worked(from: start, to: end) }
@@ -320,20 +319,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSAlert(error: error).runModal()
     }
 
-    /// On quit, glide back to where the still was taken, then dissolve into it.
+    /// On quit, play the ending, then dissolve into the still it stops on.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let visible = walls.filter { $0.view.isLive && (!$0.view.isPaused || (paused && Desktop.exposedFraction(of: $0.screen) >= 0.02)) }
         guard !visible.isEmpty, !asleep, !locked else { return .terminateNow }
         quitting = true
         let before = visible[0].view.framesDrawn
-        visible.forEach { $0.view.settle(frozen: paused) }
+        let snow = Snow.opening(for: defaults.double(forKey: "snow"))
+        visible.forEach { $0.view.end(snow: snow, frozen: paused) }
+        // As the wallpaper, the video rests wherever it stopped after unlocking. Restarting it, hidden behind the ending,
+        // sends it back to its first frame, which is the one the ending stops on.
+        if LockScreen.isWallpaper { DispatchQueue.global(qos: .userInitiated).async { LockScreen.reload() } }
         // Common modes, because AppKit runs a modal loop while it waits for the reply.
-        let t = Timer(timeInterval: WallpaperView.settleTime * 0.85, repeats: false) { _ in
+        let t = Timer(timeInterval: Ending.length + 0.05, repeats: false) { _ in
             NSAnimationContext.runAnimationGroup({ c in
-                c.duration = 0.8
+                c.duration = 0.5
                 visible.forEach { $0.window.animator().alphaValue = 0 }
             }, completionHandler: {
-                if Self.diagnose { print("settled over \(visible[0].view.framesDrawn - before) frames, settle \(visible[0].view.renderer.sim.settle)"); fflush(stdout) }
+                if Self.diagnose { print("ended over \(visible[0].view.framesDrawn - before) frames, blend \(visible[0].view.renderer.sim.ending?.blend ?? 0)"); fflush(stdout) }
                 sender.reply(toApplicationShouldTerminate: true)
             })
         }

@@ -42,8 +42,10 @@ When frames reach the screen late because the GPU is busy, `EmberPeak/Governor.s
 ## Still wallpaper
 
 The app sets the system wallpaper to a picture of the scene's opening moment, one per screen size and snow amount.
-It always starts on that same moment, fades in over the picture, then eases into motion; on quit the camera glides back
-to that position while everything slows down, then it dissolves into the picture.
+It always starts on that same moment, fades in over the picture, then eases into motion. Quitting always plays the same
+ending: the scene blends into the last moments before the picture, slows down and stops exactly on it.
+If the lock screen video is the wallpaper instead, quitting restarts Apple's wallpaper processes behind the ending, so the
+video goes back to its first frame, which is the same moment.
 Pictures live in `~/Library/Application Support/EmberPeak`, next to `previous-wallpaper-settings.plist`, a copy of the
 wallpaper settings from before the first change. Turning off "Matching Still Wallpaper" in the menu opens Wallpaper
 settings so you can pick another one.
@@ -74,6 +76,7 @@ Turn "Matching Still Wallpaper" off while using the aerial, or the app will set 
 - `EmberPeak/Scene.swift`: terrain, ledge, rocks, logs, trees
 - `EmberPeak/Snow.swift`: snow levels and the Auto cycle (4 minutes per level, 1 minute to change)
 - `EmberPeak/Simulation.swift`: camera, wind, fire, snow, embers, input reactions
+- `EmberPeak/Ending.swift`: what plays on quit
 - `EmberPeak/Renderer.swift`, `EmberPeak/Shaders.metal`: drawing. Shaders compile at launch, so no Metal toolchain is needed;
   the project copies the file as text instead of compiling it.
 - `EmberPeak/StillWallpaper.swift`: the matching system wallpaper
