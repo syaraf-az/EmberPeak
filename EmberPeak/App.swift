@@ -177,6 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         t.tolerance = 0.3
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        // Late enough for macOS to have saved the still that was set on launch.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.still.cleanUp() }
     }
 
     @objc private func rebuildWindows() {

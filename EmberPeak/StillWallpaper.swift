@@ -6,6 +6,9 @@ final class StillWallpaper {
     private let shared: SharedResources
     private let queue = DispatchQueue(label: "still", qos: .utility)
     private let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("EmberPeak")
+    /// Where macOS keeps the wallpaper of every Space and display.
+    static let settings = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
     /// Changes with every build, so an edited scene gets a new picture.
     private let build: Int
 
@@ -45,8 +48,22 @@ final class StillWallpaper {
     private func backUpSettings() throws {
         let copy = folder.appendingPathComponent("previous-wallpaper-settings.plist")
         guard !FileManager.default.fileExists(atPath: copy.path) else { return }
-        let store = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
-        if FileManager.default.fileExists(atPath: store.path) { try FileManager.default.copyItem(at: store, to: copy) }
+        if FileManager.default.fileExists(atPath: Self.settings.path) { try FileManager.default.copyItem(at: Self.settings, to: copy) }
+    }
+
+    /// Deletes the stills of earlier builds, except those a Space or display still shows.
+    func cleanUp() {
+        let shown = NSScreen.screens.compactMap { NSWorkspace.shared.desktopImageURL(for: $0)?.lastPathComponent }
+        queue.async { [self] in
+            guard let settings = try? Data(contentsOf: Self.settings),
+                  let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+            func inUse(_ name: String) -> Bool { settings.range(of: Data(name.utf8)) != nil }
+            let stills = files.filter { $0.hasPrefix("still-") && $0.hasSuffix(".png") }
+            // If a still on screen is missing from the settings, they no longer say what is in use, so delete nothing.
+            guard stills.filter(shown.contains).allSatisfy(inUse) else { return }
+            for name in stills where !name.hasSuffix("-\(build).png") && !inUse(name) {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            }
+        }
     }
 }

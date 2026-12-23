@@ -39,7 +39,7 @@ enum LockScreen {
 
     /// Whether our video is chosen in the wallpaper settings, which name each aerial by its id.
     static var isWallpaper: Bool {
-        guard let settings = try? Data(contentsOf: support.appendingPathComponent("com.apple.wallpaper/Store/Index.plist")) else { return false }
+        guard let settings = try? Data(contentsOf: StillWallpaper.settings) else { return false }
         return settings.range(of: Data(asset.utf8)) != nil
     }
 

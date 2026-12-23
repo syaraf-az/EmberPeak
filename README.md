@@ -47,7 +47,8 @@ ending: the scene blends into the last moments before the picture, slows down an
 If the lock screen video is the wallpaper instead, quitting restarts Apple's wallpaper processes behind the ending, so the
 video goes back to its first frame, which is the same moment.
 Pictures live in `~/Library/Application Support/EmberPeak`, next to `previous-wallpaper-settings.plist`, a copy of the
-wallpaper settings from before the first change. Turning off "Matching Still Wallpaper" in the menu opens Wallpaper
+wallpaper settings from before the first change. Pictures from earlier builds are deleted once no Space shows them.
+Turning off "Matching Still Wallpaper" in the menu opens Wallpaper
 settings so you can pick another one.
 
 ## Lock screen
