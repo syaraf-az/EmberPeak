@@ -1,0 +1,389 @@
+import AppKit
+import IOKit.ps
+import MetalKit
+import ServiceManagement
+
+/// Which parts of the desktop are actually visible, from window bounds only (no screen recording permission).
+enum Desktop {
+    private static func windows() -> [CGRect] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { w in
+            guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.9,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: b)
+        }
+    }
+
+    /// Window bounds use a top-left origin on the primary display; AppKit uses bottom-left.
+    private static func flip(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y) }
+
+    static func isExposed(at p: CGPoint) -> Bool { let q = flip(p); return !windows().contains { $0.contains(q) } }
+
+    static func exposedFraction(of screen: NSScreen) -> Double { exposedFraction(of: screen.visibleFrame, top: NSScreen.screens.first?.frame.maxY ?? 0) }
+
+    /// Safe off the main thread. Asking for the window list can take longer than a frame.
+    static func exposedFraction(of f: CGRect, top: CGFloat) -> Double {
+        let wins = windows(), nx = 16, ny = 10
+        var open = 0
+        for i in 0..<nx { for j in 0..<ny {
+            let p = CGPoint(x: f.minX + f.width * (Double(i) + 0.5) / Double(nx), y: top - (f.minY + f.height * (Double(j) + 0.5) / Double(ny)))
+            if !wins.contains(where: { $0.contains(p) }) { open += 1 }
+        } }
+        return Double(open) / Double(nx * ny)
+    }
+}
+
+final class WallpaperView: MTKView, MTKViewDelegate {
+    let renderer: Renderer
+    private var last = CACurrentMediaTime(), lastMouse = CGPoint.zero, lastMoved = 0.0
+    var onBattery = false, saver = false
+    private(set) var framesDrawn = 0
+    /// Skipping a few frames empties the queue, so a new quality setting starts without the old backlog.
+    var skip = 0
+    private var lastShown = (time: 0.0, fps: 0)
+    private var revealed: Double?, settleStart: Double?, settlePace: Float = 1, lastPace: Float = 0
+    static let settleTime = 1.7
+    var isLive: Bool { revealed != nil }
+
+    /// Glide back to the still's camera position while the world slows to a stop.
+    func settle(frozen: Bool) {
+        settlePace = frozen ? 0 : lastPace
+        settleStart = CACurrentMediaTime()
+        resumeClock()
+        isPaused = false
+    }
+
+    init(frame: CGRect, renderer: Renderer) {
+        self.renderer = renderer
+        super.init(frame: frame, device: renderer.shared.device)
+        colorPixelFormat = SharedResources.output
+        colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        framebufferOnly = true
+        preferredFramesPerSecond = 30
+        delegate = self
+    }
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        if skip > 0 { skip -= 1; return }
+        let now = CACurrentMediaTime()
+        let dt = Float(min(now - last, 0.1))
+        last = now
+        if let s = window?.screen {
+            let m = NSEvent.mouseLocation
+            if m != lastMouse { lastMouse = m; lastMoved = now }
+            renderer.sim.cursor = s.frame.contains(m) ? Self.ndc(m, s.frame) : nil
+        }
+        // On battery, ease off while there is nothing to react to. 40 only divides evenly into a 120 Hz display.
+        let reacting = settleStart != nil || now - lastMoved < 2.5 || renderer.sim.stoke > 0.15
+        let calm = (window?.screen?.maximumFramesPerSecond ?? 60) % 40 == 0 ? 40 : 60
+        let governor = renderer.shared.governor
+        let fps = saver && settleStart == nil ? 24 : governor.lowRate ? (calm == 40 ? 40 : 30) : onBattery && !reacting ? calm : 60
+        if fps != preferredFramesPerSecond { preferredFramesPerSecond = fps }
+        renderer.renderScale = min(saver ? 0.5 : onBattery ? 0.8 : 1, governor.scale)
+
+        guard drawableSize.width > 1, let drawable = currentDrawable, let cb = renderer.shared.queue.makeCommandBuffer() else { return }
+        // Hold the opening frame until it is on screen, fade it in over the matching still, then let time start flowing.
+        if framesDrawn == 3, revealed == nil {
+            revealed = now + 0.35
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.35; window?.animator().alphaValue = 1 }
+        }
+        var pace = revealed.map { Self.pace(after: now - $0) } ?? 0
+        pace *= smooth(0, 0.6, Float(now - wokeAt))
+        if let s = settleStart {
+            let k = smooth(0, Float(Self.settleTime), Float(now - s))
+            renderer.sim.cursor = nil
+            renderer.sim.settle = max(k, 1e-5)
+            pace = settlePace * (1 - k)
+        }
+        lastPace = pace
+        renderer.sim.step(dt, aspect: Float(drawableSize.width / drawableSize.height), pace: pace)
+        renderer.draw(to: drawable.texture, commandBuffer: cb)
+        if revealed != nil, settleStart == nil {
+            cb.addCompletedHandler { [weak self] cb in
+                let start = cb.gpuStartTime, end = cb.gpuEndTime
+                DispatchQueue.main.async { self?.renderer.shared.governor.worked(from: start, to: end) }
+            }
+            drawable.addPresentedHandler { [weak self] d in
+                let t = d.presentedTime
+                DispatchQueue.main.async { self?.shown(at: t, fps: fps) }
+            }
+        }
+        cb.present(drawable, afterMinimumDuration: 0.9 / Double(fps))      // never early, so the gaps stay even
+        cb.commit()
+        framesDrawn += 1
+    }
+
+    private func shown(at t: Double, fps: Int) {
+        defer { lastShown = (t, fps) }
+        guard t > 0, lastShown.time > 0, lastShown.fps == fps else { return }       // 0 means it was never displayed
+        let gap = t - lastShown.time
+        guard gap < 1 else { return }
+        renderer.shared.governor.shown(on: ObjectIdentifier(self), gap: gap, wanted: 1 / Double(fps), now: t)
+    }
+
+    /// Speed of the world, `t` seconds after the still has been replaced by the live scene.
+    static func pace(after t: Double) -> Float { smooth(0, 2.5, Float(t)) }
+
+    func resumeClock() { last = CACurrentMediaTime(); lastShown = (0, 0) }
+
+    /// Carry on after a pause, easing back into motion instead of jumping.
+    func wake() { resumeClock(); wokeAt = last }
+    private var wokeAt = 0.0
+
+    static func ndc(_ p: CGPoint, _ f: CGRect) -> F2 {
+        F2(Float((p.x - f.minX) / f.width * 2 - 1), Float((p.y - f.minY) / f.height * 2 - 1))
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let shaderURL: URL
+    private var shared: SharedResources!
+    private var walls: [(window: NSWindow, view: WallpaperView, screen: NSScreen)] = []
+    private var status: NSStatusItem!
+    private var monitor: Any?, timer: Timer?
+    private var shownOn: [String] = []
+    private var watching = false
+    private var quitting = false, paused = false, asleep = false, locked = false
+    private let defaults = UserDefaults.standard
+    /// --diagnose keeps drawing while covered and prints the frame count every second.
+    private static let diagnose = CommandLine.arguments.contains("--diagnose")
+
+    init(shaderURL: URL) { self.shaderURL = shaderURL }
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        Snow.startClock()
+        defaults.register(defaults: ["snow": 0.6, "saver": false, "still": true])
+        do { shared = try SharedResources(shaderURL: shaderURL) } catch {
+            NSLog("EmberPeak could not start: \(error)")
+            NSApp.terminate(nil); return
+        }
+        buildStatusItem()
+        rebuildWindows()
+
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuildWindows), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.asleep = true; self?.refresh() }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.asleep = false; self?.refresh() }
+        ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.updateStill() }
+        let dn = DistributedNotificationCenter.default()
+        dn.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.locked = true; self?.refresh() }
+        dn.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.locked = false; self?.refresh() }
+
+        // Mouse buttons only. Watching these needs no permission.
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in self?.clicked(NSEvent.mouseLocation) }
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    @objc private func rebuildWindows() {
+        // macOS also sends this when only the Dock changes size, for example each time a window is minimized. Keep every
+        // wallpaper whose display is still the same, so it carries on undisturbed.
+        func key(_ s: NSScreen) -> String { "\(s.deviceDescription[.init("NSScreenNumber")] ?? 0) \(s.frame) \(s.backingScaleFactor)" }
+        let screens = NSScreen.screens, old = walls
+        let same = screens.map(key) == shownOn
+        let kept = Dictionary(zip(shownOn, old), uniquingKeysWith: { a, _ in a })
+        shownOn = screens.map(key)
+        if same {
+            walls = zip(old, screens).map { ($0.window, $0.view, $1) }      // same displays, newer visible area
+            refresh()
+            return
+        }
+        for (k, w) in kept where !shownOn.contains(k) { w.view.isPaused = true; w.window.orderOut(nil) }
+        // start where this set of displays settled last time
+        let setup = "quality " + NSScreen.screens.map { "\(Int($0.frame.width * $0.backingScaleFactor))x\(Int($0.frame.height * $0.backingScaleFactor))" }.joined(separator: " ")
+        shared.governor.start(level: defaults.integer(forKey: setup))
+        shared.governor.changed = { [weak self] in
+            guard let self else { return }
+            defaults.set(shared.governor.level, forKey: setup)
+            walls.forEach { $0.view.skip = 3 }
+            if Self.diagnose { print("governor: scale \(shared.governor.scale) low rate \(shared.governor.lowRate)"); fflush(stdout) }
+        }
+        walls = screens.map { screen in
+            if let w = kept[key(screen)] { return (w.window, w.view, screen) }
+            let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)   // above the wallpaper, below the icons
+            w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            w.ignoresMouseEvents = true
+            w.isReleasedWhenClosed = false
+            w.hasShadow = false
+            w.canHide = false
+            w.backgroundColor = .black
+            w.alphaValue = 0
+            let v = WallpaperView(frame: CGRect(origin: .zero, size: screen.frame.size), renderer: Renderer(shared: shared,
+                sim: .opening(snow: Snow.opening(for: defaults.double(forKey: "snow")), aspect: Float(screen.frame.width / screen.frame.height))))
+            w.contentView = v
+            w.setFrame(screen.frame, display: true)
+            w.orderFront(nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: NSWindow.didChangeOcclusionStateNotification, object: w)
+            return (w, v, screen)
+        }
+        refresh()
+        updateStill()
+    }
+
+    /// Stop drawing whenever nobody can see it.
+    @objc private func refresh() {
+        if quitting { return }
+        let top = NSScreen.screens.first?.frame.maxY ?? 0, frames = walls.map(\.screen.visibleFrame), windows = walls.map(\.window)
+        checks.async { [weak self] in
+            let open = frames.map { Desktop.exposedFraction(of: $0, top: top) }
+            DispatchQueue.main.async {
+                guard let self, self.walls.map(\.window) == windows else { return }     // the displays changed meanwhile
+                self.apply(open)
+            }
+        }
+    }
+
+    private let checks = DispatchQueue(label: "EmberPeak.windows", qos: .utility)
+
+    private func apply(_ open: [Double]) {
+        if quitting { return }
+        let battery = (IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() as String?) == kIOPMBatteryPowerKey
+        for ((_, view, _), open) in zip(walls, open) {
+            view.onBattery = battery
+            view.saver = defaults.bool(forKey: "saver")
+            view.renderer.sim.snowTarget = Snow.amount(for: defaults.double(forKey: "snow"))
+            let stop = paused || asleep || locked || (!Self.diagnose && open < 0.02)
+            if view.isPaused != stop {
+                if !stop { view.wake() }
+                view.isPaused = stop
+            }
+            if Self.diagnose { print("frames \(view.framesDrawn) paused \(view.isPaused) battery \(battery) drawable \(Int(view.drawableSize.width))x\(Int(view.drawableSize.height)) level \(view.window!.level.rawValue)"); fflush(stdout) }
+        }
+        // While windows cover the desktop, look more often, so it is moving again as soon as they get out of the way.
+        if !watching, !paused, !asleep, !locked, walls.contains(where: { $0.view.isPaused }) {
+            watching = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.watching = false; self?.refresh() }
+        }
+    }
+
+    private func clicked(_ p: CGPoint) {
+        guard let w = walls.first(where: { $0.screen.frame.contains(p) }), !w.view.isPaused, Desktop.isExposed(at: p) else { return }
+        w.view.renderer.sim.click(at: WallpaperView.ndc(p, w.screen.frame))
+    }
+
+    // MARK: Still wallpaper
+
+    private lazy var still = StillWallpaper(shared: shared)
+
+    private func updateStill() {
+        guard defaults.bool(forKey: "still") else { return }
+        still.apply(to: walls.map(\.screen), snow: Snow.opening(for: defaults.double(forKey: "snow")))
+    }
+
+    @objc private func toggleStill() {
+        let on = !defaults.bool(forKey: "still")
+        defaults.set(on, forKey: "still")
+        if on { updateStill() } else { openWallpaperSettings() }
+    }
+
+    /// macOS has no call for selecting an aerial, so let the user pick.
+    private func openWallpaperSettings() {
+        if let u = URL(string: "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension") { NSWorkspace.shared.open(u) }
+    }
+
+    // MARK: Lock screen
+
+    private var lockBusy = false
+
+    /// Unticked also means macOS was updated or dropped it: one click puts it back.
+    @objc private func toggleLockScreen() {
+        let add = !LockScreen.isRegistered
+        lockBusy = true
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let result = Result { if add { try LockScreen.register() } else { LockScreen.unregister() } }
+            if case .success = result {
+                // an open Settings window keeps showing the old list
+                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").forEach { $0.terminate() }
+                LockScreen.reload()
+                Thread.sleep(forTimeInterval: 2)
+            }
+            DispatchQueue.main.async { [self] in
+                lockBusy = false
+                switch result {
+                case .success:
+                    if add { defaults.set(false, forKey: "still") }     // the aerial takes the still's place
+                    openWallpaperSettings()
+                case .failure(let error): show(error)
+                }
+            }
+        }
+    }
+
+    private func show(_ error: Error) {
+        NSApp.activate(ignoringOtherApps: true)
+        NSAlert(error: error).runModal()
+    }
+
+    /// On quit, glide back to where the still was taken, then dissolve into it.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let visible = walls.filter { $0.view.isLive && (!$0.view.isPaused || (paused && Desktop.exposedFraction(of: $0.screen) >= 0.02)) }
+        guard !visible.isEmpty, !asleep, !locked else { return .terminateNow }
+        quitting = true
+        let before = visible[0].view.framesDrawn
+        visible.forEach { $0.view.settle(frozen: paused) }
+        // Common modes, because AppKit runs a modal loop while it waits for the reply.
+        let t = Timer(timeInterval: WallpaperView.settleTime * 0.85, repeats: false) { _ in
+            NSAnimationContext.runAnimationGroup({ c in
+                c.duration = 0.8
+                visible.forEach { $0.window.animator().alphaValue = 0 }
+            }, completionHandler: {
+                if Self.diagnose { print("settled over \(visible[0].view.framesDrawn - before) frames, settle \(visible[0].view.renderer.sim.settle)"); fflush(stdout) }
+                sender.reply(toApplicationShouldTerminate: true)
+            })
+        }
+        RunLoop.main.add(t, forMode: .common)
+        return .terminateLater
+    }
+
+    // MARK: Menu
+
+    private func buildStatusItem() {
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        status.button?.image = NSImage(systemSymbolName: "flame.fill", accessibilityDescription: "EmberPeak")
+        let menu = NSMenu()
+        menu.delegate = self
+        status.menu = menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func item(_ title: String, _ action: Selector, on: Bool = false, value: Any? = nil) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            i.target = self; i.state = on ? .on : .off; i.representedObject = value
+            return i
+        }
+        menu.addItem(item("Stoke the Fire", #selector(stoke)))
+        menu.addItem(item("Pause", #selector(togglePause), on: paused))
+        menu.addItem(.separator())
+        let snow = NSMenuItem(title: "Snow", action: nil, keyEquivalent: ""), sub = NSMenu()
+        for (name, v) in Snow.menu {
+            sub.addItem(item(name, #selector(setSnow(_:)), on: defaults.double(forKey: "snow") == v, value: v))
+        }
+        snow.submenu = sub
+        menu.addItem(snow)
+        menu.addItem(item("Low Power Mode", #selector(toggleSaver), on: defaults.bool(forKey: "saver")))
+        menu.addItem(item("Matching Still Wallpaper", #selector(toggleStill), on: defaults.bool(forKey: "still")))
+        let lock = item(lockBusy ? "Lock Screen Video (preparing…)" : "Lock Screen Video", #selector(toggleLockScreen), on: LockScreen.isRegistered)
+        if lockBusy { lock.action = nil }
+        menu.addItem(lock)
+        menu.addItem(item("Open at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled))
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit EmberPeak", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    @objc private func stoke() { walls.forEach { $0.view.renderer.sim.stokeFire() } }
+    @objc private func togglePause() { paused.toggle(); refresh() }
+    @objc private func setSnow(_ s: NSMenuItem) { defaults.set(s.representedObject as? Double ?? 0.6, forKey: "snow"); refresh(); updateStill() }
+    @objc private func toggleSaver() { defaults.set(!defaults.bool(forKey: "saver"), forKey: "saver"); refresh() }
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
+        } catch { show(error) }
+    }
+}

@@ -1,0 +1,33 @@
+EMBERPEAK (early test build)
+A live 3D wallpaper: a campfire on a snowy cliff. It reacts to your cursor and clicks.
+
+Needs an Apple silicon Mac (M1 or later) and macOS 15 or later.
+
+TO OPEN IT
+1. Drag EmberPeak into your Applications folder.
+2. Open it. macOS will say it can't check the app, because it isn't registered with Apple. Click Done.
+3. Go to System Settings > Privacy & Security, scroll down, and click "Open Anyway" next to EmberPeak.
+You only do this once.
+
+GOOD TO KNOW
+- It changes your desktop picture to a matching still, which is what you see when EmberPeak isn't running.
+  To go back, untick "Matching Still Wallpaper" in EmberPeak's menu, then pick your own wallpaper in System Settings.
+- Everything is in its menu bar icon: snow amount (Auto drifts between levels), pause, Low Power Mode, quit.
+- Click the campfire to stoke it. Click elsewhere for a gust. If a click also moves your windows aside, that's a macOS
+  setting: System Settings > Desktop & Dock > "Click wallpaper to reveal desktop".
+- "Lock Screen Video" is experimental. It records a video first, which can take several minutes, and it uses a hidden
+  macOS setting that Apple doesn't support. Unticking it undoes everything. Skip it if you're unsure.
+- If your Mac struggles, or you use several screens, it lowers its own resolution within a few seconds to stay smooth.
+  You may see a short stutter the first time while it finds the right level. It remembers it for next time.
+- It doesn't use the internet or ask for any permissions.
+
+TO REMOVE IT
+Untick "Lock Screen Video" and "Open at Login" if you turned them on, quit, and move the app to the Trash.
+Its saved files are in the EmberPeak folder in your Library's Application Support folder.
+
+FEEDBACK THAT HELPS
+- Which Mac and macOS version?
+- How many screens, and which resolution?
+- Is it smooth after the first ten seconds? Does the Mac get warm, or do the fans start?
+- How do the art style, the fire and the snow feel?
+- Is the way it follows the cursor too much, too little, or right?

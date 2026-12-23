@@ -1,0 +1,467 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Colours are authored directly in display space, the way a painter would pick them.
+
+struct Uniforms {
+    float4x4 viewProj;
+    float4 camPos;    // w = time
+    float4 camRight;  // w = tan(half fov x)
+    float4 camUp;     // w = tan(half fov y)
+    float4 camFwd;    // w = drawable height in pixels
+    float4 sunDir;
+    float4 firePos;   // xyz of the light, w = flickering intensity
+    float4 wind;      // xyz, w = stoke amount 0...1
+    float4 misc;      // x = occluder count
+};
+
+constexpr sampler rep(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+constexpr sampler lin(filter::linear, address::clamp_to_edge);
+
+static float ss(float a, float b, float x) { return smoothstep(a, b, x); }
+
+static float hash1(float2 p) {
+    float3 q = fract(float3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+// p is in noise cells; the texture tiles every 32
+static float fbm(texture2d<float> t, float2 p, int oct) {
+    float s = 0, a = 0.5, n = 0;
+    for (int i = 0; i < oct; i++) {
+        s += a * t.sample(rep, p / 32.0)[i & 3];
+        n += a; a *= 0.5;
+        p = float2(p.x * 1.6 - p.y * 1.2, p.x * 1.2 + p.y * 1.6) + 5.3;
+    }
+    return s / n;
+}
+
+// rounded puffs: the painted cumulus shape
+static float billow(texture2d<float> t, float2 p, int oct) {
+    float s = 0, a = 0.5, n = 0;
+    for (int i = 0; i < oct; i++) {
+        float v = t.sample(rep, p / 32.0)[i & 3] * 2 - 1;
+        s += a * (1 - sqrt(v * v + 0.004) * 1.9);
+        n += a; a *= 0.48;
+        p = float2(p.x * 1.6 - p.y * 1.2, p.x * 1.2 + p.y * 1.6) + 5.3;
+    }
+    return s / n;
+}
+
+// MARK: Sky
+
+// Dusk exposure for everything beyond the ledge: shadows sink, lit snow keeps its glow
+static float3 dusk(float3 c) {
+    float l = smoothstep(0.45, 0.95, dot(c, float3(0.45, 0.45, 0.10)));
+    return c * mix(float3(0.70, 0.74, 0.88), float3(1.02, 0.97, 0.97), l);
+}
+
+constant float3 zenith   = float3(0.115, 0.170, 0.400);
+constant float3 upperSky = float3(0.255, 0.365, 0.660);
+constant float3 lowerSky = float3(0.560, 0.620, 0.860);
+constant float3 horizonC = float3(0.900, 0.760, 0.820);
+constant float3 sunGlow  = float3(1.000, 0.800, 0.640);
+
+static float3 skyGradient(float3 d, float3 sun) {
+    float e = d.y;
+    float3 c = mix(horizonC, lowerSky, ss(-0.02, 0.13, e));
+    c = mix(c, upperSky, ss(0.09, 0.26, e));
+    c = mix(c, zenith, ss(0.20, 0.50, e));
+    // the afterglow sits low on the left
+    float2 h = normalize(d.xz), s = normalize(float2(sun.x, -0.75));
+    float az = saturate(dot(h, s));
+    c = mix(c, sunGlow, pow(az, 5.0) * (1 - ss(-0.05, 0.24, e)) * 0.85);
+    return c;
+}
+
+struct FSOut { float4 pos [[position]]; float2 uv; };
+
+vertex FSOut fullscreenVS(uint id [[vertex_id]]) {
+    float2 p = float2((id << 1) & 2, id & 2);
+    FSOut o; o.pos = float4(p * 2 - 1, 0, 1); o.uv = float2(p.x, 1 - p.y);
+    return o;
+}
+
+fragment float4 skyFS(FSOut in [[stage_in]], constant Uniforms& u [[buffer(0)]], texture2d<float> nt [[texture(0)]]) {
+    float2 ndc = float2(in.uv.x * 2 - 1, 1 - in.uv.y * 2);
+    float3 d = normalize(u.camFwd.xyz + u.camRight.xyz * ndc.x * u.camRight.w + u.camUp.xyz * ndc.y * u.camUp.w);
+    float time = u.camPos.w;
+    float3 col = skyGradient(d, u.sunDir.xyz);
+    float az = atan2(d.x, -d.z), el = d.y;
+
+    // stars
+    float2 sp = float2(az, el) * 85.0, id = floor(sp);
+    float r = hash1(id);
+    if (r > 0.86) {
+        float2 c = 0.25 + 0.5 * float2(hash1(id + 7.1), hash1(id + 13.7));
+        float dist = length(fract(sp) - c), size = 0.025 + 0.055 * pow(hash1(id + 3.3), 6.0);
+        float tw = 0.65 + 0.35 * sin(time * (0.8 + 2.0 * hash1(id + 1.7)) + r * 90);
+        col += float3(0.85, 0.92, 1.0) * (1 - ss(size * 0.4, size, dist)) * tw * ss(0.15, 0.34, el) * 0.9;
+    }
+
+    // high thin streaks
+    float ci = fbm(nt, float2(az * 5.0 + el * 6.0 + time * 0.004, el * 34.0), 4);
+    col = mix(col, float3(0.80, 0.80, 0.96), ss(0.55, 0.74, ci) * 0.34 * ss(0.10, 0.2, el) * (1 - ss(0.30, 0.44, el)));
+
+    // cumulus banks, flat-shaded in three tones
+    for (int layer = 0; layer < 2; layer++) {
+        float k = float(layer);
+        float2 p = float2(az * (6.5 + 2.5 * k) + time * (0.0035 + 0.003 * k) + k * 9.0, el * (13.0 + 4.0 * k) + k * 4.0);
+        float2 toSun = float2(-0.22, 0.20);
+        float b = billow(nt, p, 5), b2 = billow(nt, p + toSun, 4);
+        float region = fbm(nt, float2(az * 2.1 + k * 11.0 + time * 0.002, 3.0 + k * 7.0), 2);
+        float top = mix(0.02, 0.27 - 0.09 * k, ss(0.36, 0.66, region));
+        float dens = b * 0.50 + 0.04 + (top - el) * 6.5;
+        float a = ss(0.20, 0.27, dens) * ss(-0.10, 0.03, el);
+        float light = (b - b2) * 1.05 + 0.40 + (el - top) * 2.6 + (region - 0.5) * 0.5;
+        float3 lit = mix(float3(0.96, 0.90, 0.97), float3(1.0, 0.86, 0.78), saturate(0.5 - az));
+        float3 mid = float3(0.67, 0.70, 0.92), dark = float3(0.53, 0.60, 0.86);
+        float3 c = mix(dark, mid, ss(0.20, 0.27, light));
+        c = mix(c, lit, ss(0.43, 0.52, light));
+        c = mix(c, skyGradient(d, u.sunDir.xyz), 0.25 + 0.55 * (1 - ss(0.0, 0.16, el)));
+        col = mix(col, c, a * (0.95 - 0.15 * k));
+    }
+    return float4(dusk(col), 1);
+}
+
+// Same shape as billow(), with an explicit mip level: automatic ones are wrong inside a ray march.
+static float billowLod(texture2d<float> t, float2 p, int oct, float lod) {
+    float s = 0, a = 0.5, n = 0;
+    for (int i = 0; i < oct; i++) {
+        float v = t.sample(rep, p / 32.0, level(lod + float(i)))[i & 3] * 2 - 1;
+        s += a * (1 - sqrt(v * v + 0.004) * 1.9);
+        n += a; a *= 0.48;
+        p = float2(p.x * 1.6 - p.y * 1.2, p.x * 1.2 + p.y * 1.6) + 5.3;
+    }
+    return s / n;
+}
+
+static float cloudTop(texture2d<float> nt, float2 xz, float time, float base, float amp, int oct, float lod) {
+    float2 q = xz / 430.0 + float2(time * 0.009, time * 0.003);
+    float calm = 0.10 + 0.90 * exp(-length(xz) / 1500.0);      // far puffs flatten into mist instead of shimmering
+    float big = nt.sample(rep, q * 0.27 / 32.0, level(0)).w - 0.5;
+    return base + clamp((billowLod(nt, q, oct, lod) - 0.42) * 1.35 + big * 1.5, -1.0, 1.0) * amp * calm;
+}
+
+// MARK: Air: haze and the sea of clouds filling the valley
+
+static float3 applyAir(float3 col, float3 P, constant Uniforms& u, texture2d<float> nt) {
+    float3 cam = u.camPos.xyz;
+    float time = u.camPos.w;
+    float3 v = P - cam;
+    float dist = length(v);
+    float3 dir = v / dist;
+
+    float3 hz = skyGradient(normalize(float3(dir.x, 0.035, dir.z)), u.sunDir.xyz);
+    float3 haze = mix(float3(0.50, 0.60, 0.88), hz, ss(2500, 9000, dist) * 0.75);
+    float thin = 1 - 0.45 * ss(-100, 700, P.y);
+    col = mix(col, haze, (1 - exp(-max(dist - 40, 0.0) / 6200.0)) * thin);
+
+    // The cloud tops are a height field; marching it gives real overlapping puffs instead of a flat sheet.
+    const float sea = -150, amp = 95;
+    if (dir.y < -0.004 && P.y < sea + amp) {
+        float t0 = (sea + amp - cam.y) / dir.y, t1 = min(dist, (sea - amp - cam.y) / dir.y);
+        const int steps = 36;
+        float foot = 2 * u.camUp.w / u.camFwd.w / max(-dir.y, 0.02) / 27.0;   // pixel footprint in noise texels, per metre
+        float dt = (t1 - t0) / float(steps), prev = 1, hit = -1;
+        for (int i = 1; i <= steps; i++) {
+            float t = t0 + dt * float(i);
+            float3 q = cam + dir * t;
+            float gap = q.y - cloudTop(nt, q.xz, time, sea, amp, 3, max(0.0, log2(t * foot)));
+            if (gap < 0) { hit = t - dt * saturate(-gap / max(prev - gap, 1e-3)); break; }
+            prev = gap;
+        }
+        if (hit > 0) {
+            float3 q = cam + dir * hit;
+            float lod = max(0.0, log2(hit * foot));
+            float h = cloudTop(nt, q.xz, time, sea, amp, 5, lod);
+            float hs = cloudTop(nt, q.xz + float2(-0.92, 0.38) * 75, time, sea, amp, 4, lod);
+            float calm = exp(-hit / 1700.0), w = 0.05 + 0.16 * (1 - calm);
+            float light = mix(0.50, 0.42 + (h - hs) / 88.0 + (h - sea) / 280.0, 0.25 + 0.75 * calm);
+            float3 c = mix(float3(0.43, 0.52, 0.81), float3(0.62, 0.69, 0.93), ss(0.28 - w, 0.28 + w, light));
+            c = mix(c, float3(0.99, 0.87, 0.88), ss(0.60 - w, 0.60 + w, light));
+            c = mix(c, hz, ss(1500, 9000, hit) * 0.75);
+            col = mix(col, c, ss(0, 60 + dist * 0.035, dist - hit));    // soft where it meets the slopes
+        }
+    }
+    return col;
+}
+
+// MARK: Distant mountains
+
+struct TV { float4 p; float4 n; };
+struct TOut { float4 pos [[position]]; float3 wp; float3 n; float vis; float curv; };
+
+vertex TOut terrainVS(uint id [[vertex_id]], const device TV* v [[buffer(1)]], constant Uniforms& u [[buffer(0)]]) {
+    TOut o; float3 p = v[id].p.xyz;
+    o.pos = u.viewProj * float4(p, 1); o.wp = p; o.n = v[id].n.xyz; o.vis = v[id].p.w; o.curv = v[id].n.w;
+    return o;
+}
+
+fragment float4 terrainFS(TOut in [[stage_in]], constant Uniforms& u [[buffer(0)]], texture2d<float> nt [[texture(0)]]) {
+    float3 N = normalize(in.n), P = in.wp;
+    float dist = length(P - u.camPos.xyz);
+    float farK = ss(500, 1600, dist);
+    // brush texture: strokes run down the slope
+    float2 uvA = float2(P.x + P.z * 0.6, P.y * 0.55) / mix(5.0, 46.0, farK);
+    float strokes = fbm(nt, uvA, 4) - 0.5;
+    float blot = fbm(nt, (P.xz + P.y * 0.4) / mix(14.0, 150.0, farK), 4) - 0.5;
+
+    float snow = ss(0.50, 0.56, N.y + strokes * 0.55 + blot * 0.35 + (in.curv - 0.5) * 0.35 - 0.02);
+    float ndl = dot(N, u.sunDir.xyz) + strokes * 0.16 + (in.curv - 0.5) * 0.4;
+    float lit = ss(0.24, 0.30, ndl) * ss(0.30, 0.55, in.vis);
+    float half_ = ss(0.02, 0.08, ndl + (in.curv - 0.5) * 0.3);
+
+    float glow = ss(-100, 650, P.y);        // alpenglow warms the summits
+    float3 snowLit = mix(float3(0.92, 0.92, 1.0), float3(1.0, 0.885, 0.835), glow);
+    float3 snowMid = float3(0.60, 0.68, 0.93), snowDark = float3(0.41, 0.51, 0.82);
+    float3 rockLit = mix(float3(0.56, 0.56, 0.72), float3(0.71, 0.58, 0.62), glow);
+    float3 rockMid = float3(0.35, 0.40, 0.62), rockDark = float3(0.25, 0.31, 0.53);
+    float3 s = mix(mix(snowDark, snowMid, half_), snowLit, lit);
+    float3 r = mix(mix(rockDark, rockMid, half_), rockLit, lit);
+    r *= 1 + strokes * 0.35;
+    float3 col = mix(r, s, snow);
+    if (farK < 1) col = mix(col * float3(0.80, 0.84, 0.92), col, farK);
+    return float4(dusk(applyAir(col, P, u, nt)), 1);
+}
+
+// MARK: Ledge and props
+
+struct PV { float4 p; float4 n; float4 c; };
+struct POut { float4 pos [[position]]; float3 wp; float3 n; float ao; float4 c; float mat [[flat]]; };
+
+vertex POut propVS(uint id [[vertex_id]], const device PV* v [[buffer(1)]], constant Uniforms& u [[buffer(0)]]) {
+    POut o; PV i = v[id]; float3 p = i.p.xyz;
+    if (i.c.w > 0) {
+        float t = u.camPos.w, ph = i.c.z + p.x * 0.35;
+        float breeze = 0.35 + 0.25 * sin(t * 0.7 + ph) + 0.12 * sin(t * 2.3 + ph * 1.7);
+        p.x += i.c.w * (u.wind.x * 0.55 + breeze * 0.8);
+        p.z += i.c.w * u.wind.z * 0.4;
+        p.y += i.c.x * i.c.w * 0.25 * sin(t * 1.9 + ph * 3 + p.y);
+    }
+    o.pos = u.viewProj * float4(p, 1); o.wp = p; o.n = i.n.xyz; o.ao = i.n.w; o.c = i.c; o.mat = i.p.w;
+    return o;
+}
+
+// firelight, falling off in the hard rings of a cel painting
+static float3 firelight(float3 P, float3 N, float soft, constant Uniforms& u, const device float4* occ, float jitter) {
+    float3 L = u.firePos.xyz - P; float d = length(L); L /= d;
+    if (d > 16) return 0;
+    float ndl = saturate(dot(N, L) * (1 - soft) + soft);
+    float sh = 1;
+    if (d < 9) for (int i = 0; i < int(u.misc.x); i++) {
+        float3 c = occ[i].xyz - P; float R = occ[i].w;
+        float along = dot(c, L);
+        if (along <= 0 || along > d || dot(c, c) < R * R * 1.7) continue;
+        float miss = sqrt(max(dot(c, c) - along * along, 0.0));
+        sh = min(sh, ss(R * 0.80, R * (1.0 + 0.10 * along), miss));
+    }
+    float v = u.firePos.w * ndl * mix(0.12, 1.0, sh) / (1 + d * d * 0.17) + jitter * ss(9, 5, d);
+    float3 c = float3(0.15, 0.055, 0.030) * ss(0.075, 0.095, v);
+    c += float3(0.19, 0.085, 0.025) * ss(0.17, 0.20, v);
+    c += float3(0.18, 0.115, 0.035) * ss(0.34, 0.38, v);
+    c += float3(0.13, 0.115, 0.050) * ss(0.62, 0.68, v);
+    return c + float3(0.20, 0.085, 0.025) * saturate(v);
+}
+
+fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]], const device float4* occ [[buffer(2)]],
+                       texture2d<float> nt [[texture(0)]]) {
+    float3 P = in.wp, N = normalize(in.n), V = normalize(u.camPos.xyz - P);
+    int m = int(in.mat + 0.5);
+    float n1 = fbm(nt, (P.xz + P.y * 0.7) * 2.2, 4) - 0.5;
+    float n2 = fbm(nt, float2(P.x + P.z, P.y * 0.6) * 7.0, 3) - 0.5;
+    float t = u.camPos.w;
+
+    const float3 snowUp = float3(0.60, 0.69, 0.95), snowSide = float3(0.38, 0.47, 0.78);
+    float3 alb = 1, base; float snow = 0, soft = 0.25, glowing = 0;
+
+    if (m == 0) {                                   // ledge
+        float melt = 1 - ss(0.72, 0.86, in.c.x + n1 * 0.75);
+        float cliff = 1 - ss(0.42, 0.52, N.y + n2 * 0.3);
+        snow = (1 - melt) * (1 - cliff); soft = 0.30;
+        float3 dirt = mix(float3(0.22, 0.20, 0.31), float3(0.30, 0.27, 0.38), ss(0.48, 0.54, n2 + 0.5));
+        base = mix(dirt, float3(0.27, 0.31, 0.50) * (1 + n2 * 0.6), cliff);
+    } else if (m == 1) {                            // boulders
+        float up = N.y * 0.5 + 0.5;
+        base = mix(float3(0.19, 0.22, 0.38), float3(0.36, 0.40, 0.60), ss(0.35, 0.75, up + n2 * 0.25));
+        base *= 0.92 + 0.16 * in.c.x + n2 * 0.25;
+        snow = in.c.y * ss(0.44, 0.49, N.y + n1 * 0.7 + in.c.z * 0.18);
+    } else if (m == 2) {                            // bark
+        float grain = fbm(nt, float2(in.c.z * 14.0, in.c.y * 2.5 + in.c.z), 3);
+        base = mix(float3(0.20, 0.15, 0.22), float3(0.38, 0.29, 0.34), ss(0.44, 0.52, grain));
+        base = mix(base, float3(0.085, 0.07, 0.10), in.c.x);
+        snow = (1 - ss(0.1, 0.3, in.c.x)) * ss(0.58, 0.66, N.y + n1 * 0.5);
+        if (in.c.x > 0.9) glowing = ss(0.50, 0.66, fbm(nt, float2(in.c.z * 9.0, in.c.y * 6.0) + t * 0.05, 3)) * (1 - ss(0.35, 0.85, in.c.y));
+    } else if (m == 3) {                            // cut ends
+        float ring = sin(in.c.y * 26.0 + n1 * 3);
+        base = mix(float3(0.42, 0.33, 0.36), float3(0.56, 0.45, 0.44), ss(-0.1, 0.3, ring));
+        base = mix(base, float3(0.10, 0.08, 0.11), in.c.x);
+    } else if (m == 4) {                            // pine
+        if (dot(N, V) < 0) N = normalize(N + V * 1.2);
+        float hem = in.c.x + n1 * 0.5;
+        base = mix(float3(0.095, 0.17, 0.27), float3(0.17, 0.30, 0.38), ss(0.30, 0.42, hem));
+        base = mix(base, float3(0.24, 0.40, 0.46), ss(0.72, 0.84, hem + n2 * 0.4));
+        base *= 0.9 + 0.2 * in.c.y;
+        snow = (1 - ss(0.70, 0.76, hem + n2 * 0.9)) * 0.95; soft = 0.45;
+    } else {                                        // coals
+        float g = fbm(nt, P.xz * 16.0 + float2(t * 0.11, -t * 0.07), 3);
+        base = float3(0.10, 0.06, 0.08); glowing = ss(0.36, 0.60, g);
+    }
+
+    float upN = N.y + n1 * 0.10;
+    float3 snowCol = mix(snowSide, snowUp, ss(0.80, 0.93, upN) * 0.65 + ss(0.45, 0.70, upN) * 0.35);
+    snowCol += float3(0.10, 0.09, 0.05) * ss(0.12, 0.24, N.x * u.sunDir.x + N.z * u.sunDir.z + n1 * 0.06);
+    float3 amb = mix(base, snowCol, snow);
+    alb = mix(base * 1.9 + 0.08, float3(0.90, 1.08, 1.45), snow);
+    amb *= mix(float3(0.50, 0.55, 0.78), float3(1), in.ao);
+
+    float camD = length(P - u.camPos.xyz);
+    if (camD < 40) {
+        amb *= mix(float3(0.58, 0.60, 0.68), float3(0.76, 0.77, 0.84), snow);            // the ledge is in evening shade, so the fire owns it
+        float3 fl = firelight(P, N, soft, u, occ, n1 * 0.05) * mix(0.55, 1.0, in.ao);
+        amb = amb * (1 - saturate(fl.r * mix(float3(0.2, 0.45, 0.85), float3(0.12, 0.28, 0.62), snow))) + alb * fl * 1.05;
+        amb = min(amb, float3(0.985, 0.93, 0.93));   // painted surfaces never glow; only flame does
+        // cool rim against the bright valley
+        float rim = pow(1 - saturate(dot(N, V)), 3.0) * saturate(-N.z * 0.7 + 0.5);
+        amb += float3(0.30, 0.36, 0.55) * ss(0.30, 0.42, rim) * (m == 0 ? 0.0 : 0.55);
+        // snow glitter
+        if (snow > 0.5) {
+            float2 g = P.xz * 42.0, gi = floor(g);
+            float h = hash1(gi), blink = sin(h * 400 + t * 1.3 + dot(V.xz, float2(60, 47)));
+            amb += ss(0.90, 1.0, blink) * step(0.93, h) * (1 - ss(0.10, 0.22, length(fract(g) - 0.5))) * 0.55 * (1 - ss(4, 11, camD));
+        }
+    } else {
+        float lit = ss(0.18, 0.30, dot(N, u.sunDir.xyz));
+        amb *= mix(float3(0.80, 0.86, 0.98), float3(1.42, 1.30, 1.18), lit);
+    }
+    float heat = 0.75 + 0.25 * u.firePos.w + 0.5 * u.wind.w;
+    amb = mix(amb, mix(float3(1.0, 0.24, 0.08), float3(1.5, 0.85, 0.32), glowing) * heat, glowing);
+    return float4(camD > 40 ? dusk(applyAir(amb, P, u, nt)) : amb, 1);
+}
+
+// MARK: Flame
+
+struct QOut { float4 pos [[position]]; float2 uv; };
+
+vertex QOut flameVS(uint id [[vertex_id]], constant Uniforms& u [[buffer(0)]], constant float3& base [[buffer(1)]]) {
+    float2 c = float2(id & 1, id >> 1);
+    float3 toCam = u.camPos.xyz - base; toCam.y = 0; toCam = normalize(toCam);
+    float3 right = normalize(cross(float3(0, 1, 0), toCam));
+    float size = 1.0 + 0.45 * u.wind.w;
+    float3 p = base + right * (c.x * 2 - 1) * 0.68 * size + float3(0, c.y * 1.12 * size - 0.08, 0) + toCam * 0.10;
+    QOut o; o.pos = u.viewProj * float4(p, 1); o.uv = float2(c.x * 2 - 1, c.y);
+    return o;
+}
+
+static float flameField(texture2d<float> nt, float2 uv, float t, float lean, float seed) {
+    float y = uv.y;
+    float x = uv.x - lean * y * y;
+    float sway = nt.sample(rep, float2(seed, y * 1.7 - t * 1.25) / 32.0 + 0.13 * seed).x - 0.5;
+    float curl = nt.sample(rep, float2(x * 3.2 + seed * 3.0, y * 4.2 - t * 2.6) / 32.0).y - 0.5;
+    x += (sway * 0.85 + curl * 0.50) * y;
+    float w = 0.62 * pow(saturate(y + 0.05), 0.36) * pow(saturate(1 - y), 0.80);
+    float body = 1 - abs(x) / max(w, 1e-3);
+    float lick = nt.sample(rep, float2(x * 5.5 + seed, y * 3.4 - t * 3.1) / 32.0).z;
+    return body - (lick - 0.34) * 2.6 * ss(0.12, 0.85, y);
+}
+
+fragment float4 flameFS(QOut in [[stage_in]], constant Uniforms& u [[buffer(0)]], texture2d<float> nt [[texture(0)]]) {
+    float t = u.camPos.w, lean = clamp(u.wind.x * 0.30, -0.9, 0.9);
+    float2 uv = in.uv;
+    float back = flameField(nt, float2(uv.x * 0.92, uv.y), t * 0.9, lean, 4.7);
+    float mid = flameField(nt, float2(uv.x * 1.22 + 0.05, uv.y * 1.22), t, lean, 1.3);
+    float core = flameField(nt, float2(uv.x * 1.75 - 0.03, uv.y * 1.75), t * 1.1, lean, 8.1);
+    float e = 0.045;
+    float4 c = float4(0);
+    c = mix(c, float4(0.96, 0.26, 0.13, 0.86), ss(0, e, back));
+    c = mix(c, float4(1.02, 0.46, 0.13, 1), ss(0.24, 0.24 + e, back));
+    c = mix(c, float4(1.10, 0.70, 0.20, 1), ss(0.02, 0.02 + e, mid));
+    c = mix(c, float4(1.20, 0.94, 0.42, 1), ss(0.05, 0.05 + e, core));
+    c = mix(c, float4(1.35, 1.24, 0.84, 1), ss(0.44, 0.44 + e, core));
+    float cut = ss(0.0, 0.05, uv.y) * (1 - ss(0.93, 1.0, abs(uv.x)));
+    c.a *= cut;
+    return float4(c.rgb * c.a, c.a);
+}
+
+// MARK: Snow and embers (premultiplied; a negative c.a marks an ember)
+
+struct Particle { float4 p; float4 c; float4 smear; };   // p.w = radius, |c.a| = opacity, smear = travel while the shutter is open
+struct PtOut { float4 pos [[position]]; float2 uv; float4 c [[flat]]; float ember [[flat]]; float smear [[flat]]; };
+
+vertex PtOut particleVS(uint vid [[vertex_id]], uint iid [[instance_id]], const device Particle* ps [[buffer(1)]],
+                        constant Uniforms& u [[buffer(0)]]) {
+    Particle q = ps[iid];
+    float2 c = float2(vid & 1, vid >> 1) * 2 - 1;
+    float depth = max(dot(q.p.xyz - u.camPos.xyz, u.camFwd.xyz), 0.05);
+    float pix = depth * u.camUp.w * 2 / u.camFwd.w;            // world size of one pixel here
+    float r = max(q.p.w, pix * 1.1);
+    float fade = min(1.0, q.p.w * q.p.w / (r * r) * 1.6 + 0.25);
+    float2 travel = float2(dot(q.smear.xyz, u.camRight.xyz), dot(q.smear.xyz, u.camUp.xyz));
+    float len = length(travel), s = len * 0.5 / r;             // half the streak, in radii
+    float2 along = len > 1e-6 ? travel / len : float2(1, 0);
+    c.x *= 1 + s;
+    float2 off = along * c.x + float2(-along.y, along.x) * c.y;
+    float3 p = q.p.xyz + (u.camRight.xyz * off.x + u.camUp.xyz * off.y) * r;
+    PtOut o; o.pos = u.viewProj * float4(p, 1); o.uv = c; o.smear = s; o.ember = q.c.a < 0 ? 1 : 0;
+    float a = abs(q.c.a) * fade * ss(0.35, 1.1, depth) / (1 + s);
+    float3 col = q.c.rgb;
+    if (o.ember < 0.5) {
+        float d = length(q.p.xyz - u.firePos.xyz);
+        col = mix(col, float3(1.15, 0.68, 0.36), saturate(u.firePos.w * 1.5 / (1 + d * d * 0.7)));
+    }
+    o.c = float4(col, a);
+    return o;
+}
+
+fragment float4 particleFS(PtOut in [[stage_in]]) {
+    float r = length(float2(max(abs(in.uv.x) - in.smear, 0.0), in.uv.y));
+    float a = (in.ember > 0.5 ? 1 - ss(0.35, 1.0, r) : 1 - ss(0.45, 1.0, r)) * in.c.a;
+    return float4(in.c.rgb * a, in.ember > 0.5 ? a * 0.85 : a);
+}
+
+// MARK: Post
+
+fragment float4 brightFS(FSOut in [[stage_in]], texture2d<float> src [[texture(0)]]) {
+    float2 px = 1.0 / float2(src.get_width(), src.get_height());
+    float3 c = 0;
+    for (int i = 0; i < 4; i++) c += min(src.sample(lin, in.uv + px * (float2(i & 1, i >> 1) * 2 - 1)).rgb, 4.0);
+    c *= 0.25;
+    // warm highlights bloom; pale snow and sky mostly do not
+    float lum = max(c.r, max(c.g, c.b)), warm = saturate((c.r - c.b) * 1.6);
+    return float4(c * max(ss(1.0, 1.5, lum), ss(0.94, 1.12, lum) * warm * 0.8), 1);
+}
+
+fragment float4 downFS(FSOut in [[stage_in]], texture2d<float> src [[texture(0)]]) {
+    float2 h = 0.5 / float2(src.get_width(), src.get_height()) * 2;
+    float3 c = src.sample(lin, in.uv).rgb * 4;
+    c += src.sample(lin, in.uv - h).rgb + src.sample(lin, in.uv + h).rgb;
+    c += src.sample(lin, in.uv + float2(h.x, -h.y)).rgb + src.sample(lin, in.uv - float2(h.x, -h.y)).rgb;
+    return float4(c / 8, 1);
+}
+
+fragment float4 upFS(FSOut in [[stage_in]], texture2d<float> src [[texture(0)]]) {
+    float2 h = 0.5 / float2(src.get_width(), src.get_height());
+    float3 c = 0;
+    c += src.sample(lin, in.uv + float2(-h.x * 2, 0)).rgb + src.sample(lin, in.uv + float2(h.x * 2, 0)).rgb;
+    c += src.sample(lin, in.uv + float2(0, -h.y * 2)).rgb + src.sample(lin, in.uv + float2(0, h.y * 2)).rgb;
+    c += 2 * (src.sample(lin, in.uv + h).rgb + src.sample(lin, in.uv - h).rgb);
+    c += 2 * (src.sample(lin, in.uv + float2(h.x, -h.y)).rgb + src.sample(lin, in.uv + float2(-h.x, h.y)).rgb);
+    return float4(c / 12, 1);
+}
+
+fragment float4 compositeFS(FSOut in [[stage_in]], texture2d<float> scene [[texture(0)]], texture2d<float> bloom [[texture(1)]]) {
+    float3 c = scene.sample(lin, in.uv).rgb + bloom.sample(lin, in.uv).rgb * 0.30;
+    float2 q = in.uv - 0.5;
+    c *= 1 - 0.30 * ss(0.32, 0.85, length(q * float2(1.0, 0.95)));
+    float lum = dot(c, float3(0.3, 0.55, 0.15));
+    c = mix(float3(lum), c, 1.10);
+    c = select(c, 0.82 + 0.18 * (1 - exp(-(c - 0.82) / 0.18)), c > 0.82);    // soft shoulder
+    c += (hash1(in.pos.xy) - 0.5) / 255.0;                                    // hides gradient banding
+    return float4(saturate(c), 1);
+}
+
+// Crossfade used to close the recorded loop
+fragment float4 mixFS(FSOut in [[stage_in]], texture2d<float> a [[texture(0)]], texture2d<float> b [[texture(1)]], constant float& k [[buffer(0)]]) {
+    return float4(mix(a.sample(lin, in.uv).rgb, b.sample(lin, in.uv).rgb, k), 1);
+}

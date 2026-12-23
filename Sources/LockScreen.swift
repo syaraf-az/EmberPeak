@@ -1,0 +1,120 @@
+import AppKit
+
+/// Adds EmberPeak to the aerial wallpapers in System Settings, which is what the lock screen can animate.
+///
+/// macOS reads its aerials from a list inside the system. An undocumented preference, AerialManifestLocalPathOverride,
+/// makes it read another file instead: here, a copy of Apple's list with one entry added. Nothing of Apple's is changed,
+/// and removing the preference undoes it. After a macOS update the copy may be out of date; registering again refreshes it.
+enum LockScreen {
+    private static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    private static let ours = support.appendingPathComponent("EmberPeak")
+    private static let movie = ours.appendingPathComponent("lockscreen.mov"), thumb = ours.appendingPathComponent("lockscreen.png")
+
+    private static let system = URL(fileURLWithPath: "/System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/Contents/Resources")
+    private static let domain = "com.apple.wallpaper.aerial" as CFString, key = "AerialManifestLocalPathOverride" as CFString
+
+    // Apple's sandboxed wallpaper process can only read inside this folder, so our copies live there too.
+    private static let aerials = support.appendingPathComponent("com.apple.wallpaper/aerials")
+    private static let folder = aerials.appendingPathComponent("emberpeak")
+    private static let list = folder.appendingPathComponent("entries.json"), madeFor = folder.appendingPathComponent("system-version")
+    private static let asset = "E3BE4A11-0C5C-4F0E-9B1D-5A0E3B7C2D01"
+    private static let group = "E3BE4A11-0C5C-4F0E-9B1D-5A0E3B7C2D03"
+    private static let video = aerials.appendingPathComponent("videos/\(asset).mov")
+    private static let preview = aerials.appendingPathComponent("thumbnails/\(asset).png")
+
+    private typealias Entry = [String: Any]
+
+    private static func fail(_ s: String) -> NSError { NSError(domain: "EmberPeak", code: 2, userInfo: [NSLocalizedDescriptionKey: s]) }
+
+    /// macOS reads the list once and keeps it in memory. It restarts these by itself, and they then read it again.
+    static func reload() {
+        for name in ["WallpaperAerialsExtension", "WallpaperAgent"] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            p.arguments = [name]
+            p.standardError = FileHandle.nullDevice
+            try? p.run(); p.waitUntilExit()
+        }
+    }
+
+    static var hasRecording: Bool { [movie, thumb].allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
+
+    /// False once macOS has been updated, because the copied list may then lack new aerials.
+    static var isRegistered: Bool {
+        CFPreferencesAppSynchronize(domain)
+        return CFPreferencesCopyAppValue(key, domain) as? String == list.path
+            && [list, video].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+            && (try? String(contentsOf: madeFor, encoding: .utf8)) == ProcessInfo.processInfo.operatingSystemVersionString
+    }
+
+    /// Takes about a minute, so it runs in a second copy of the app.
+    static func record() throws {
+        try FileManager.default.createDirectory(at: ours, withIntermediateDirectories: true)
+        let part = ours.appendingPathComponent("lockscreen-part.mov")
+        for args in [["--record", part.path], ["--snapshot", thumb.path, "--size", "214x130", "--seconds", "5"]] {
+            let p = Process()
+            p.executableURL = Bundle.main.executableURL
+            p.arguments = args
+            try p.run(); p.waitUntilExit()
+            guard p.terminationStatus == 0 else { throw fail("The lock screen video could not be recorded.") }
+        }
+        try? FileManager.default.removeItem(at: movie)
+        try FileManager.default.moveItem(at: part, to: movie)
+    }
+
+    static func register() throws {
+        if !hasRecording { try record() }
+        let fm = FileManager.default
+        guard var root = try JSONSerialization.jsonObject(with: Data(contentsOf: system.appendingPathComponent("entries.json"))) as? Entry,
+              var assets = root["assets"] as? [Entry], var categories = root["categories"] as? [Entry],
+              let i = categories.firstIndex(where: { $0["localizedNameKey"] as? String == "AerialCategoryLandscapes" }),
+              let landscapes = categories[i]["id"] as? String,
+              assets.first?["url-4K-SDR-240FPS"] is String, assets.first?["subcategories"] is [String] else {
+            throw fail("This version of macOS stores its aerials differently, so nothing was changed.")
+        }
+        let copies = folder.appendingPathComponent("lockscreen.mov"), picture = folder.appendingPathComponent("lockscreen.png")
+        let sub: Entry = ["id": group, "preferredOrder": -1, "localizedNameKey": "EmberPeak", "localizedDescriptionKey": "A campfire above a sea of clouds.",
+                          "previewImage": picture.absoluteString, "representativeAssetID": asset]
+        categories[i]["subcategories"] = [sub] + (categories[i]["subcategories"] as? [Entry] ?? [])
+        assets.insert(["accessibilityLabel": "EmberPeak", "categories": [landscapes], "id": asset, "includeInShuffle": false,
+                       "localizedNameKey": "EmberPeak", "pointsOfInterest": Entry(), "preferredOrder": -1,
+                       "previewImage": picture.absoluteString, "shotID": "EMBERPEAK", "showInTopLevel": true,
+                       "subcategories": [group], "url-4K-SDR-240FPS": copies.absoluteString], at: 0)
+        root["assets"] = assets; root["categories"] = categories
+
+        try? fm.removeItem(at: folder)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let strings = "TVIdleScreenStrings.bundle"
+        try fm.copyItem(at: system.appendingPathComponent(strings), to: folder.appendingPathComponent(strings))
+        for (src, dst) in [(movie, copies), (thumb, picture), (movie, video), (thumb, preview)] {
+            try? fm.removeItem(at: dst)
+            try fm.copyItem(at: src, to: dst)           // APFS clones, so they take no extra space
+        }
+        let source = Array(copies.absoluteString.utf8)  // Apple's downloads carry the same tag
+        setxattr(video.path, "SourceURL", source, source.count, 0, 0)
+        try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: list, options: .atomic)
+        try ProcessInfo.processInfo.operatingSystemVersionString.write(to: madeFor, atomically: true, encoding: .utf8)
+        CFPreferencesSetAppValue(key, list.path as CFString, domain)
+        CFPreferencesAppSynchronize(domain)
+    }
+
+    static func unregister() {
+        CFPreferencesSetAppValue(key, nil, domain)
+        CFPreferencesAppSynchronize(domain)
+        for f in [folder, video, preview] { try? FileManager.default.removeItem(at: f) }
+    }
+
+    /// EmberPeak --lockscreen add | remove | record | status
+    static func runCommandLine(_ args: [String]) -> Int32 {
+        do {
+            switch args.last {
+            case "add": try register(); reload()
+            case "remove": unregister(); reload()
+            case "record": try record()
+            default: break
+            }
+            print("registered: \(isRegistered), recorded: \(hasRecording)")
+            return 0
+        } catch { print("failed: \(error.localizedDescription)"); return 1 }
+    }
+}
