@@ -7,7 +7,11 @@ All geometry, textures and motion are generated in code.
 
 ## Build and run
 
-Needs an Apple silicon Mac, macOS 15 or later, and Xcode 16 or later.
+Needs an Apple silicon Mac and Xcode. Developed and tested only on macOS 27.2 with Xcode 27.3, on an M5 Max.
+
+The project is set to allow macOS 15 or later, and its format needs at least Xcode 16, but nothing older than the versions
+above has been tried. The lock screen video is the part most likely to break on another macOS version, because it relies on
+undocumented behaviour. Reports from other setups are welcome.
 
 Open `EmberPeak.xcodeproj` and press Run, or from a terminal:
 

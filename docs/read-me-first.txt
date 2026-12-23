@@ -2,6 +2,7 @@ EMBERPEAK (early test build)
 A live 3D wallpaper: a campfire on a snowy cliff. It reacts to your cursor and clicks.
 
 Needs an Apple silicon Mac (M1 or later) and macOS 15 or later.
+It is developed on macOS 27.2. Older versions should open it, but are untested, so please say which one you have.
 
 TO OPEN IT
 1. Drag EmberPeak into your Applications folder.
