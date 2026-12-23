@@ -149,7 +149,8 @@ final class Renderer {
         u.sunDir = F4(SceneData.sunDir, 0)
         u.firePos = F4(sim.firePos, sim.fireIntensity)
         u.wind = F4(sim.wind, sim.stoke)
-        u.misc = F4(Float(shared.occluderCount), 0, 0, 0)
+        let flame = sim.flameHome
+        u.misc = F4(Float(shared.occluderCount), flame.blend, flame.time, 0)
 
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = msaa

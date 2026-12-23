@@ -48,7 +48,7 @@ final class Simulation {
     /// What has to line up for the scene to sit exactly over the still.
     private struct Pose {
         var look = F2(0, 0), breathe = F2(0, 0), wind = F3(0, 0, 0), firePos = F3(0, 0, 0)
-        var stoke: Float = 0, fire: Float = 1
+        var stoke: Float = 0, fire: Float = 1, time: Float = 0
     }
     private var home: Pose?, settleFrom: Pose?
     private var breathe = F2(0, 0)
@@ -59,8 +59,10 @@ final class Simulation {
         didSet { if settle > 0, settleFrom == nil { settleFrom = pose } }
     }
     private var pose: Pose {
-        Pose(look: look, breathe: breathe, wind: wind, firePos: firePos, stoke: stoke, fire: fireIntensity)
+        Pose(look: look, breathe: breathe, wind: wind, firePos: firePos, stoke: stoke, fire: fireIntensity, time: time)
     }
+    /// The flame's outline comes from the clock, which can't glide back, so the shader blends it into the opening one.
+    var flameHome: (time: Float, blend: Float) { home.map { ($0.time, settle) } ?? (0, 0) }
 
     private var look = F2(0, 0), lookVel = F2(0, 0), lastCursor: F2?, cursorVel = F2(0, 0), gust = F3(0, 0, 0)
     private var flakes: [Flake] = [], embers: [Ember] = []

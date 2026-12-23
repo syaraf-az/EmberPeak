@@ -12,7 +12,7 @@ struct Uniforms {
     float4 sunDir;
     float4 firePos;   // xyz of the light, w = flickering intensity
     float4 wind;      // xyz, w = stoke amount 0...1
-    float4 misc;      // x = occluder count
+    float4 misc;      // x = occluder count, y = how far the flame has settled into its opening shape, z = time of that shape
 };
 
 constexpr sampler rep(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
@@ -366,12 +366,19 @@ static float flameField(texture2d<float> nt, float2 uv, float t, float lean, flo
     return body - (lick - 0.34) * 2.6 * ss(0.12, 0.85, y);
 }
 
+// the back, middle and core layers of the flame at time t
+static float3 flameLayers(texture2d<float> nt, float2 uv, float t, float lean) {
+    return float3(flameField(nt, float2(uv.x * 0.92, uv.y), t * 0.9, lean, 4.7),
+                  flameField(nt, float2(uv.x * 1.22 + 0.05, uv.y * 1.22), t, lean, 1.3),
+                  flameField(nt, float2(uv.x * 1.75 - 0.03, uv.y * 1.75), t * 1.1, lean, 8.1));
+}
+
 fragment float4 flameFS(QOut in [[stage_in]], constant Uniforms& u [[buffer(0)]], texture2d<float> nt [[texture(0)]]) {
     float t = u.camPos.w, lean = clamp(u.wind.x * 0.30, -0.9, 0.9);
     float2 uv = in.uv;
-    float back = flameField(nt, float2(uv.x * 0.92, uv.y), t * 0.9, lean, 4.7);
-    float mid = flameField(nt, float2(uv.x * 1.22 + 0.05, uv.y * 1.22), t, lean, 1.3);
-    float core = flameField(nt, float2(uv.x * 1.75 - 0.03, uv.y * 1.75), t * 1.1, lean, 8.1);
+    float3 f = flameLayers(nt, uv, t, lean);
+    if (u.misc.y > 0) f = mix(f, flameLayers(nt, uv, u.misc.z, lean), u.misc.y);
+    float back = f.x, mid = f.y, core = f.z;
     float e = 0.045;
     float4 c = float4(0);
     c = mix(c, float4(0.96, 0.26, 0.13, 0.86), ss(0, e, back));
