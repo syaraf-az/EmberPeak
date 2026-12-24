@@ -310,7 +310,8 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
     Clock k = clockOf(u);
 
     const float3 snowUp = float3(0.60, 0.69, 0.95), snowSide = float3(0.38, 0.47, 0.78);
-    float3 alb = 1, base; float snow = 0, soft = 0.25, glowing = 0;
+    float3 alb = 1, base; float snow = 0, soft = 0.25, glowing = 0, ao = in.ao, camD = length(P - u.camPos.xyz);
+    float upN = N.y + n1 * 0.10;
 
     if (m == 0) {                                   // ledge
         float melt = 1 - ss(0.72, 0.86, in.c.x + n1 * 0.75);
@@ -338,33 +339,46 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         base = mix(float3(0.42, 0.33, 0.36), float3(0.56, 0.45, 0.44), ss(-0.1, 0.3, ring));
         base = mix(base, float3(0.10, 0.08, 0.11), in.c.x);
     } else if (m == 4) {                            // pine
+        float2 around = normalize(N.xz + 1e-5);
+        ao = 0.45 + 0.55 * in.c.x;
         if (dot(N, V) < 0) N = normalize(N + V * 1.2);
         float hem = in.c.x + n1 * 0.5;
         base = mix(float3(0.095, 0.17, 0.27), float3(0.17, 0.30, 0.38), ss(0.30, 0.42, hem));
         base = mix(base, float3(0.24, 0.40, 0.46), ss(0.72, 0.84, hem + n2 * 0.4));
-        base *= 0.9 + 0.2 * in.c.y;
-        snow = (1 - ss(0.70, 0.76, hem + n2 * 0.9)) * 0.95; soft = 0.45;
+        base *= 0.9 + 0.2 * fract(in.c.z * 7.13);
+        soft = 0.45;
+        if (camD > 40) {
+            snow = (1 - ss(0.70, 0.76, hem + n2 * 0.9)) * 0.95;
+        } else {
+            // snow lies on each branch: as much as it carries, lit on top, darker at the lip, with a shadow below
+            float out = (in.c.x - in.c.y) / max(1 - in.c.y, 0.05);          // 0 where the branch appears, 1 at its tip
+            // near the trunk the branches are one, so the top of the tree gets a cap
+            float apart = in.c.y > 0 ? ss(0.10, 0.60, in.c.x) : ss(0.50, 0.90, in.c.x), middle = mix(0.6, in.ao, apart);
+            float load = (fbm(nt, around * 3.0 + in.c.z * 3.0 + P.y * 0.6, 4) - 0.5) * apart;
+            float lip = 0.16 + 0.58 * middle + load * 1.3 + n2 * 0.35, depth = lip - out;
+            snow = ss(-0.02, 0.02, depth);
+            upN = 0.40 + 0.52 * ss(0.03, 0.42, depth + (middle - 0.5) * 0.16 + n1 * 0.22);
+            base *= 1 - 0.45 * ss(-0.22, 0.0, depth);
+        }
     } else {                                        // coals
         base = float3(0.10, 0.06, 0.08); glowing = coalGlow(nt, P.xz, k.now);
         if (k.blend > 0) glowing = mix(glowing, coalGlow(nt, P.xz, k.end), k.blend);
     }
 
-    float upN = N.y + n1 * 0.10;
     float3 snowCol = mix(snowSide, snowUp, ss(0.80, 0.93, upN) * 0.65 + ss(0.45, 0.70, upN) * 0.35);
     snowCol += float3(0.10, 0.09, 0.05) * ss(0.12, 0.24, N.x * u.sunDir.x + N.z * u.sunDir.z + n1 * 0.06);
     float3 amb = mix(base, snowCol, snow);
     alb = mix(base * 1.9 + 0.08, float3(0.90, 1.08, 1.45), snow);
-    amb *= mix(float3(0.50, 0.55, 0.78), float3(1), in.ao);
+    amb *= mix(float3(0.50, 0.55, 0.78), float3(1), ao);
 
-    float camD = length(P - u.camPos.xyz);
     if (camD < 40) {
         amb *= mix(float3(0.58, 0.60, 0.68), float3(0.76, 0.77, 0.84), snow);            // the ledge is in evening shade, so the fire owns it
-        float3 fl = firelight(P, N, soft, u, occ, sectors, n1 * 0.05) * mix(0.55, 1.0, in.ao);
+        float3 fl = firelight(P, N, soft, u, occ, sectors, n1 * 0.05) * mix(0.55, 1.0, ao);
         amb = amb * (1 - saturate(fl.r * mix(float3(0.2, 0.45, 0.85), float3(0.12, 0.28, 0.62), snow))) + alb * fl * 1.05;
         amb = min(amb, float3(0.985, 0.93, 0.93));   // painted surfaces never glow; only flame does
         // cool rim against the bright valley
         float rim = pow(1 - saturate(dot(N, V)), 3.0) * saturate(-N.z * 0.7 + 0.5);
-        amb += float3(0.30, 0.36, 0.55) * ss(0.30, 0.42, rim) * (m == 0 ? 0.0 : 0.55);
+        amb += float3(0.30, 0.36, 0.55) * ss(0.30, 0.42, rim) * (m == 0 ? 0.0 : m == 4 ? 0.55 - 0.35 * snow : 0.55);
         // snow glitter
         if (snow > 0.5) {
             float2 g = P.xz * 42.0, gi = floor(g);

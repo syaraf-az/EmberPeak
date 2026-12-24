@@ -19,7 +19,8 @@ GOOD TO KNOW
   setting: System Settings > Desktop & Dock > "Click wallpaper to reveal desktop".
 - "Moving Video", in the same menu, animates the lock screen and is experimental. It records a video first, which can take
   several minutes, and it uses a hidden macOS setting that Apple doesn't support. "Don't Change My Wallpaper" undoes that.
-  Skip it if you're unsure. After connecting a wider or sharper screen, choose it again to get a sharper video.
+  Skip it if you're unsure. Choose it again after an update that changes the scene, or after connecting a wider or
+  sharper screen, to record a new video.
 - If your Mac struggles, or you use several screens, it lowers its own resolution within a few seconds to stay smooth.
   You may see a short stutter the first time while it finds the right level. It remembers it for next time.
 - It doesn't use the internet or ask for any permissions.

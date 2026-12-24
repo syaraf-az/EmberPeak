@@ -385,7 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var help: String {
             switch self {
             case .still: "Sets a picture of the scene as the wallpaper of every screen. The lock screen shows it too, without movement."
-            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Choose it again after connecting a wider or sharper screen, to record it for that one."
+            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Choose it again after an update that changes the scene, or after connecting a wider or sharper screen."
             case .own: "Leaves the wallpaper to you, and takes EmberPeak's video out of System Settings."
             }
         }

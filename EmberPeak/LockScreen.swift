@@ -11,6 +11,9 @@ enum LockScreen {
     private static let ours = support.appendingPathComponent("EmberPeak")
     private static let movie = ours.appendingPathComponent("lockscreen.mov"), thumb = ours.appendingPathComponent("lockscreen.png")
 
+    /// Raise this when the scene looks different, so that Moving Video records it again.
+    private static let look = "2", madeWith = ours.appendingPathComponent("lockscreen-look")
+
     private static let system = URL(fileURLWithPath: "/System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/Contents/Resources")
     private static let domain = "com.apple.wallpaper.aerial" as CFString, key = "AerialManifestLocalPathOverride" as CFString
 
@@ -54,9 +57,10 @@ enum LockScreen {
         return CGSize(width: even(height * aspect * k), height: even(height * k))
     }
 
-    /// Whether to record again, because there is no video yet or a screen has been added that it is too small for.
+    /// Whether to record again, because there is no video yet, the scene has changed since, or a screen has been added that
+    /// the video is too small for.
     static var needsRecording: Bool {
-        guard hasRecording, let size = size(of: movie) else { return true }
+        guard hasRecording, (try? String(contentsOf: madeWith, encoding: .utf8)) == look, let size = size(of: movie) else { return true }
         let wanted = wantedSize
         return size.width < wanted.width * 0.95 || size.height < wanted.height * 0.95
     }
@@ -98,6 +102,7 @@ enum LockScreen {
         }
         try? FileManager.default.removeItem(at: movie)
         try FileManager.default.moveItem(at: part, to: movie)
+        try look.write(to: madeWith, atomically: true, encoding: .utf8)
     }
 
     static func register(recording: Bool) throws {

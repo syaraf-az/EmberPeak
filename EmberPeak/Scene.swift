@@ -373,9 +373,11 @@ final class SceneData {
         }
     }
 
-    /// Stacked skirts with a zig-zag hem. c.x = 0 at the trunk, 1 at the hem.
+    /// Stacked skirts with a zig-zag hem. c.x = 0 at the trunk, 1 at the hem; c.y = the c.x at which a skirt comes out from
+    /// under the one above; n.w = how much snow lies there (the shader works out the occlusion itself).
     private func pine(at o: F3, height: Float, tiers: Int, segments: Int, rng: inout RNG) {
-        let phase = rng.f(0, 6.28), tint = rng.f(0, 1)
+        let phase = rng.f(0, 6.28)
+        _ = rng.f(0, 1)         // keeps the trees where they were
         let lean = F3(rng.f(-0.03, 0.03), 0, rng.f(-0.03, 0.03)) * height
         // trunk
         for j in 0..<8 {
@@ -394,6 +396,17 @@ final class SceneData {
             var jag: [Float] = []
             for s in 0..<segments { jag.append((s % 2 == 0 ? 1.0 : 0.74) * rng.f(0.86, 1.1)) }
             let ctr = o + lean * k
+            // where this skirt is as high as the hem of the next: 0.62 m + 0.38 m² = drop
+            let drop = t == tiers - 1 ? 0 : max(0, (top - hem - height * 0.80 / Float(tiers)) / (top - hem))
+            let covered = ((0.62 * 0.62 + 4 * 0.38 * drop).squareRoot() - 0.62) / 0.76
+            // every branch carries its own load: heavy clumps across several, short and long tongues, and some it slid off
+            let snow = (0..<segments).map { i -> Float in
+                func chance(_ n: Int32) -> Float { Float(hash(Int32(i) &+ n, Int32(t) &+ Int32(phase * 1000)) & 0xffff) / 65535 }
+                let a = Float(i) / Float(segments) * 2 * .pi + spin
+                let clump = noise(cos(a) * 2.3 + phase * 5, sin(a) * 2.3 + Float(t) * 0.9) * 1.1
+                let own = i % 2 == 0 ? (chance(0) < 0.16 ? -0.35 : 0.30 + 0.75 * chance(500)) : -0.10 + 0.75 * chance(900) * chance(1300)
+                return min(max(own + clump, -0.5), 1.4)
+            }
             func p(_ s: Int, _ m: Float) -> PropVertex {
                 let i = s % segments
                 let a = Float(i) / Float(segments) * 2 * .pi + spin
@@ -401,8 +414,8 @@ final class SceneData {
                 let bend = m * m                      // branches swoop down, then flick up at the tip
                 let y = top + (hem - top) * (m * 0.62 + bend * 0.38) + (m >= 1 && i % 2 == 0 ? -radius * 0.10 : 0)
                 let n = simd_normalize(F3(cos(a), 0.75, sin(a)))
-                return PropVertex(p: F4(ctr + F3(cos(a) * r, y, sin(a) * r), Mat.pine), n: F4(n, 0.45 + 0.55 * m),
-                                  c: F4(m, tint, phase, (hem / height) * (hem / height) * height * 0.012 + 0.006 * height * 0.2 * m))
+                return PropVertex(p: F4(ctr + F3(cos(a) * r, y, sin(a) * r), Mat.pine), n: F4(n, snow[i]),
+                                  c: F4(m, covered, phase, (hem / height) * (hem / height) * height * 0.012 + 0.006 * height * 0.2 * m))
             }
             let steps: [Float] = segments > 20 ? [0.02, 0.35, 0.68, 1] : [0.02, 0.6, 1]
             for m in 0..<(steps.count - 1) { for s in 0..<segments {
