@@ -45,7 +45,7 @@ enum LockScreen {
     }
 
     /// The video suits every connected screen: as wide as the widest, because macOS crops it to fill the others and the
-    /// scene is equally tall on all of them, and as sharp as the sharpest. Playing more pixels than this at 240 fps is untested.
+    /// scene is equally tall on all of them, and as sharp as the sharpest. Playing more pixels than this is untested.
     static var wantedSize: CGSize {
         let screens = NSScreen.screens.map(\.usefulPixels).filter { $0.height > 0 }
         guard let aspect = screens.map({ $0.width / $0.height }).max(), let height = screens.map(\.height).max() else { return CGSize(width: 3840, height: 2160) }

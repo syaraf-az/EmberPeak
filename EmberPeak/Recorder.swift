@@ -14,7 +14,7 @@ enum Recorder {
         let w = parts.count == 2 ? parts[0] : Int(wanted.width), h = parts.count == 2 ? parts[1] : Int(wanted.height)
         do {
             try record(to: URL(fileURLWithPath: out), shaderURL: shaderURL, width: w, height: h,
-                       seconds: Double(value("--seconds") ?? "24") ?? 24, fps: Int(value("--fps") ?? "240") ?? 240)
+                       seconds: Double(value("--seconds") ?? "24") ?? 24, fps: Int(value("--fps") ?? "120") ?? 120)
             return 0
         } catch { print("failed: \(error)"); return 1 }
     }
