@@ -44,6 +44,8 @@ final class Simulation {
 
     /// Cursor in -1...1 on this display, or nil when it is on another one.
     var cursor: F2?
+    /// Where the camera keeps looking without a cursor: the middle at first, then the edge where the cursor left the screen.
+    var restingLook = F2(0, 0)
 
     /// What the camera, wind and fire are doing at one moment.
     struct Pose {
@@ -69,7 +71,7 @@ final class Simulation {
     /// The scene's own pose, kept apart from the blended one that is shown while quitting.
     private var own: Pose?
 
-    private var look = F2(0, 0), lookVel = F2(0, 0), lastCursor: F2?, cursorVel = F2(0, 0), gust = F3(0, 0, 0)
+    private var look = F2(0, 0), lookVel = F2(0, 0), lastCursor: F2?, sinceReturn: Float = 0, cursorVel = F2(0, 0), gust = F3(0, 0, 0)
     private var flakes: [Flake] = [], embers: [Ember] = []
     private var emberDebt: Float = 0
     private var rng = RNG(2024)
@@ -164,8 +166,10 @@ final class Simulation {
     private func updateCamera(_ dt: Float, aspect: Float, pace: Float) {
         let c = cursor.map { simd_clamp($0, F2(-1, -1), F2(1, 1)) }
         // a critically damped spring: starts and stops gently, never overshoots
-        let ease: Float = 2.4
-        lookVel += (((c ?? .zero) * pace - look) * ease * ease - lookVel * 2 * ease) * dt
+        // When the cursor comes back it can be far from where the camera looks, so catch up slowly at first.
+        sinceReturn = c != nil && lastCursor == nil ? 0 : sinceReturn + dt
+        let ease = 0.8 + 1.6 * smooth(0, 3, sinceReturn)
+        lookVel += (((c ?? restingLook) * pace - look) * ease * ease - lookVel * 2 * ease) * dt
         look += lookVel * dt
         if let c, let last = lastCursor, dt > 0 {
             cursorVel += ((c - last) / dt - cursorVel) * (1 - exp(-dt * 18))

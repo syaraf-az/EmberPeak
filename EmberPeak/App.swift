@@ -113,7 +113,9 @@ final class WallpaperView: MTKView, MTKViewDelegate {
             let m = NSEvent.mouseLocation
             let here = s.frame.contains(m)
             if m != lastMouse { lastMouse = m; if here { lastMoved = now } }
-            renderer.sim.cursor = here ? Self.ndc(m, s.frame) : nil
+            let at = Self.ndc(m, s.frame)
+            if !here, renderer.sim.cursor != nil { renderer.sim.restingLook = simd_clamp(at, F2(-1, -1), F2(1, 1)) }   // it just left
+            renderer.sim.cursor = here ? at : nil
         }
         // Ease off while there is nothing to react to: with two screens it halves the power. 40 only divides evenly into a 120 Hz display.
         let reacting = endingStart != nil || now - lastMoved < 2.5 || renderer.sim.stoke > 0.15
@@ -133,7 +135,7 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         renderer.sim.zoom = wallpaperZoom + (1 - wallpaperZoom) * pace
         pace *= smooth(0, 0.6, Float(now - wokeAt))
         if let s = endingStart {
-            renderer.sim.cursor = nil
+            renderer.sim.cursor = nil; renderer.sim.restingLook = .zero
             renderer.sim.ending?.play(to: now - s)
             renderer.sim.zoom = endingZoom + (wallpaperZoom - endingZoom) * (renderer.sim.ending?.blend ?? 1)
             pace = lastPace         // carries on as it was while it fades into the ending
