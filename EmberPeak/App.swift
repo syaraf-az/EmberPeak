@@ -43,11 +43,15 @@ final class WallpaperView: MTKView, MTKViewDelegate {
     private var lastShown = (time: 0.0, fps: 0)
     private var revealed: Double?, endingStart: Double?, lastPace: Float = 0
     var isLive: Bool { revealed != nil }
+    /// The zoom at which the scene lines up with the wallpaper underneath. It starts and ends there.
+    var wallpaperZoom: Float = 1
+    private var endingZoom: Float = 1
 
     /// Play the ending, which stops on the still.
     func end(snow: Float, frozen: Bool) {
         renderer.sim.ending = Ending(snow: snow, aspect: Float(bounds.width / bounds.height), frozen: frozen)
         if frozen { lastPace = 0 }
+        endingZoom = renderer.sim.zoom
         endingStart = CACurrentMediaTime()
         resumeClock()
         isPaused = false
@@ -109,10 +113,12 @@ final class WallpaperView: MTKView, MTKViewDelegate {
             NSAnimationContext.runAnimationGroup { $0.duration = 0.35; window?.animator().alphaValue = 1 }
         }
         var pace = revealed.map { Self.pace(after: now - $0) } ?? 0
+        renderer.sim.zoom = wallpaperZoom + (1 - wallpaperZoom) * pace
         pace *= smooth(0, 0.6, Float(now - wokeAt))
         if let s = endingStart {
             renderer.sim.cursor = nil
             renderer.sim.ending?.play(to: now - s)
+            renderer.sim.zoom = endingZoom + (wallpaperZoom - endingZoom) * (renderer.sim.ending?.blend ?? 1)
             pace = lastPace         // carries on as it was while it fades into the ending
         }
         lastPace = pace
@@ -235,6 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.alphaValue = 0
             let v = WallpaperView(frame: CGRect(origin: .zero, size: screen.frame.size), renderer: Renderer(shared: shared,
                 sim: .opening(snow: Snow.opening(for: defaults.double(forKey: "snow")), aspect: Float(screen.frame.width / screen.frame.height))))
+            v.wallpaperZoom = wallpaperZoom(on: screen)
             w.contentView = v
             w.setFrame(screen.frame, display: true)
             w.orderFront(nil)
@@ -243,6 +250,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         refresh()
         updateStill()
+    }
+
+    /// The stills are made for each screen, but there is only one lock screen video, and macOS crops it to fill the others.
+    private func wallpaperZoom(on screen: NSScreen) -> Float {
+        guard !defaults.bool(forKey: "still"), LockScreen.isWallpaper, let video = LockScreen.videoAspect else { return 1 }
+        return min(1, video / Float(screen.frame.width / screen.frame.height))
     }
 
     /// Stop drawing whenever nobody can see it.
@@ -346,7 +359,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quitting = true
         let before = visible[0].view.framesDrawn
         let snow = Snow.opening(for: defaults.double(forKey: "snow"))
-        visible.forEach { $0.view.end(snow: snow, frozen: paused) }
+        for w in visible {
+            w.view.wallpaperZoom = wallpaperZoom(on: w.screen)
+            w.view.end(snow: snow, frozen: paused)
+        }
         // As the wallpaper, the video rests wherever it stopped after unlocking. Restarting it, hidden behind the ending,
         // sends it back to its first frame, which is the one the ending stops on.
         if LockScreen.isWallpaper { DispatchQueue.global(qos: .userInitiated).async { LockScreen.reload() } }

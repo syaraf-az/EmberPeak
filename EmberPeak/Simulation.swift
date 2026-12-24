@@ -62,6 +62,8 @@ final class Simulation {
     private var breathe = F2(0, 0)
     /// Locks the camera to the opening pose, for recording.
     var pinned = false
+    /// Below 1 narrows the view, to line up with a wallpaper that is cropped to fill the screen.
+    var zoom: Float = 1
     /// Set while quitting. The scene turns into it as it plays.
     var ending: Ending?
     /// The scene's own pose, kept apart from the blended one that is shown while quitting.
@@ -190,7 +192,7 @@ final class Simulation {
         camera.fwd = simd_normalize(F3(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)))
         camera.right = simd_normalize(simd_cross(camera.fwd, F3(0, 1, 0)))
         camera.up = simd_cross(camera.right, camera.fwd)
-        camera.tanY = tan(20.5 * .pi / 180)
+        camera.tanY = tan(20.5 * .pi / 180) * zoom
         camera.tanX = camera.tanY * aspect
     }
 

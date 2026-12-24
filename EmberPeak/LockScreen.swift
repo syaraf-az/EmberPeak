@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 
 /// Adds EmberPeak to the aerial wallpapers in System Settings, which is what the lock screen can animate.
@@ -41,6 +42,18 @@ enum LockScreen {
     static var isWallpaper: Bool {
         guard let settings = try? Data(contentsOf: StillWallpaper.settings) else { return false }
         return settings.range(of: Data(asset.utf8)) != nil
+    }
+
+    /// Width over height of the video in use. It has the shape of the screen it was recorded on.
+    static var videoAspect: Float? {
+        let done = DispatchSemaphore(value: 0)
+        var size: CGSize?
+        Task.detached {
+            size = try? await AVURLAsset(url: video).loadTracks(withMediaType: .video).first?.load(.naturalSize)
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 0.5) == .success, let size, size.height > 0 else { return nil }
+        return Float(size.width / size.height)
     }
 
     static var hasRecording: Bool { [movie, thumb].allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
