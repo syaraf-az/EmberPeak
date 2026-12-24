@@ -96,10 +96,10 @@ final class SceneData {
     static let sunDir = simd_normalize(F3(-0.80, 0.40, 0.30))
     static let fire = F3(-1.45, 0, -0.55)
 
-    var terrain: [TerrainVertex] = []
-    var terrainIndices: [UInt32] = []
-    var props: [PropVertex] = []
-    var propIndices: [UInt32] = []
+    private static let terrainCols = 2000, terrainRows = 560
+    let terrain = Pages<TerrainVertex>(capacity: terrainCols * terrainRows)
+    let terrainIndices = Pages<UInt32>(capacity: terrainCols * terrainRows * 6)
+    let props = Pages<PropVertex>(capacity: 1 << 22), propIndices = Pages<UInt32>(capacity: 1 << 23)
     /// Spheres that block firelight, so stones throw long flickering shadows.
     var occluders: [F4] = []
 
@@ -156,12 +156,12 @@ final class SceneData {
 
     private func buildTerrain() {
         // Polar grid around the viewer, so triangles stay about the same size on screen at any distance.
-        let cols = 2000, rows = 560
+        let cols = Self.terrainCols, rows = Self.terrainRows
         let r0: Float = 45, r1: Float = 12500, half: Float = 62 * .pi / 180
         let sun = Self.sunDir
         let sunFlat = simd_length(F2(sun.x, sun.z))
-        terrain = [TerrainVertex](unsafeUninitializedCapacity: cols * rows) { buf, n in
-            nonisolated(unsafe) let out = buf.baseAddress!
+        do {
+            nonisolated(unsafe) let out = terrain.base
             DispatchQueue.concurrentPerform(iterations: rows) { i in
                 let r = r0 * pow(r1 / r0, Float(i) / Float(rows - 1))
                 let e = max(0.5, r * 0.0022)
@@ -187,13 +187,12 @@ final class SceneData {
                     out[i * cols + j] = TerrainVertex(p: F4(x, h, z, max(vis, 0)), n: F4(normal, curv))
                 }
             }
-            n = cols * rows
+            terrain.count = cols * rows
         }
-        terrainIndices.reserveCapacity((cols - 1) * (rows - 1) * 6)
         for i in 0..<(rows - 1) {
             for j in 0..<(cols - 1) {
                 let a = UInt32(i * cols + j), b = a + 1, c = a + UInt32(cols), d = c + 1
-                terrainIndices += [a, c, b, b, c, d]
+                for k in [a, c, b, b, c, d] { terrainIndices.append(k) }
             }
         }
     }
@@ -236,9 +235,8 @@ final class SceneData {
         let start = UInt32(props.count)
         let x0: Float = -17, x1: Float = 17, z0: Float = 6, z1: Float = -9
         let blockers = occluders
-        var verts = [PropVertex](repeating: PropVertex(p: .zero, n: .zero, c: .zero), count: cols * rows)
-        verts.withUnsafeMutableBufferPointer { buf in
-            nonisolated(unsafe) let out = buf.baseAddress!
+        do {
+            nonisolated(unsafe) let out = props.base + props.count
             DispatchQueue.concurrentPerform(iterations: rows) { i in
                 let z = z0 + (z1 - z0) * Float(i) / Float(rows - 1)
                 for j in 0..<cols {
@@ -256,11 +254,11 @@ final class SceneData {
                 }
             }
         }
-        props += verts
+        props.count += cols * rows
         for i in 0..<(rows - 1) {
             for j in 0..<(cols - 1) {
                 let a = start + UInt32(i * cols + j), b = a + 1, c = a + UInt32(cols), d = c + 1
-                propIndices += [a, c, b, b, c, d]
+                for k in [a, c, b, b, c, d] { propIndices.append(k) }
             }
         }
     }

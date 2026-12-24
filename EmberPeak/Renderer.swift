@@ -48,7 +48,8 @@ final class SharedResources {
         return m
     }
 
-    static let hdr = MTLPixelFormat.rgba16Float, output = MTLPixelFormat.bgra8Unorm, samples = 4
+    // Half the size of rgba16Float, and still finer than the screen's 256 steps. The scene needs no alpha.
+    static let hdr = MTLPixelFormat.rgb9e5Float, output = MTLPixelFormat.bgra8Unorm, samples = 4
 
     init(shaderURL: URL) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -59,8 +60,8 @@ final class SharedResources {
         func buffer<T>(_ a: [T]) -> MTLBuffer {
             a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)! }
         }
-        terrainVB = buffer(scene.terrain); terrainIB = buffer(scene.terrainIndices); terrainCount = scene.terrainIndices.count
-        propVB = buffer(scene.props); propIB = buffer(scene.propIndices); propCount = scene.propIndices.count
+        (terrainVB, terrainIB, terrainCount) = Culling.trimmed(scene.terrain, scene.terrainIndices, heightField: true, device: device)
+        (propVB, propIB, propCount) = Culling.trimmed(scene.props, scene.propIndices, heightField: false, device: device)
         occluderVB = buffer(scene.occluders); occluders = scene.occluders
         precondition(occluders.count <= 32, "fireShadows has one bit for each")
 
