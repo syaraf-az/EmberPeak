@@ -12,7 +12,8 @@ struct Uniforms {
 final class SharedResources {
     let device: MTLDevice, queue: MTLCommandQueue
     let terrainVB, terrainIB, propVB, propIB, occluderVB: MTLBuffer
-    let terrainCount: Int, propCount: Int, occluderCount: Int
+    let terrainCount: Int, propCount: Int
+    private let occluders: [F4]
     let noise: MTLTexture
     let sky, terrain, prop, flame, particle, bright, down, up, composite, mix: MTLRenderPipelineState
     let writeDepth, testDepth: MTLDepthStencilState
@@ -20,6 +21,21 @@ final class SharedResources {
     let governor = Governor()
     typealias Mesh = (indices: MTLBuffer, count: Int)
     private var meshes: [Int: (terrain: Mesh, prop: Mesh)] = [:]
+
+    /// For each of 64 directions around the fire, a bit for every object that could cast a shadow that way. Checking all of
+    /// them for every pixel took over a quarter of the drawing time.
+    func fireShadows(from fire: F3) -> [UInt32] {
+        var sectors = [UInt32](repeating: 0, count: 64)
+        for (i, o) in occluders.enumerated() {
+            let x = o.x - fire.x, z = o.z - fire.z, far = (x * x + z * z).squareRoot()
+            let r = o.w * 1.9        // its soft edge at 9 m, where firelight() stops looking
+            guard r < far else { for s in 0..<64 { sectors[s] |= 1 << i }; continue }
+            let middle = atan2(z, x), half = asin(r / far) + 0.01
+            func sector(_ a: Float) -> Int { Int(((a / .pi + 1) * 32).rounded(.down)) }
+            for s in sector(middle - half)...sector(middle + half) { sectors[s & 63] |= 1 << i }
+        }
+        return sectors
+    }
 
     /// The triangles that can be seen on a screen of this shape.
     func visible(aspect: Float) -> (terrain: Mesh, prop: Mesh) {
@@ -45,7 +61,8 @@ final class SharedResources {
         }
         terrainVB = buffer(scene.terrain); terrainIB = buffer(scene.terrainIndices); terrainCount = scene.terrainIndices.count
         propVB = buffer(scene.props); propIB = buffer(scene.propIndices); propCount = scene.propIndices.count
-        occluderVB = buffer(scene.occluders); occluderCount = scene.occluders.count
+        occluderVB = buffer(scene.occluders); occluders = scene.occluders
+        precondition(occluders.count <= 32, "fireShadows has one bit for each")
 
         let size = 512
         let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: size, height: size, mipmapped: true)
@@ -149,7 +166,7 @@ final class Renderer {
         u.sunDir = F4(SceneData.sunDir, 0)
         u.firePos = F4(sim.firePos, sim.fireIntensity)
         u.wind = F4(sim.wind, sim.stoke)
-        u.misc = F4(Float(shared.occluderCount), sim.ending?.blend ?? 0, sim.ending?.time ?? 0, 0)
+        u.misc = F4(0, sim.ending?.blend ?? 0, sim.ending?.time ?? 0, 0)
 
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = msaa
@@ -170,6 +187,8 @@ final class Renderer {
         e.setRenderPipelineState(shared.prop)
         e.setVertexBuffer(shared.propVB, offset: 0, index: 1)
         e.setFragmentBuffer(shared.occluderVB, offset: 0, index: 2)
+        let sectors = shared.fireShadows(from: sim.firePos)
+        e.setFragmentBytes(sectors, length: sectors.count * 4, index: 3)
         e.drawIndexedPrimitives(type: .triangle, indexCount: mesh.prop.count, indexType: .uint32, indexBuffer: mesh.prop.indices, indexBufferOffset: 0)
 
         e.setRenderPipelineState(shared.terrain)

@@ -12,7 +12,7 @@ struct Uniforms {
     float4 sunDir;
     float4 firePos;   // xyz of the light, w = flickering intensity
     float4 wind;      // xyz, w = stoke amount 0...1
-    float4 misc;      // x = occluder count, y = how far the scene has turned into the ending, z = the ending's time
+    float4 misc;      // y = how far the scene has turned into the ending, z = the ending's time
 };
 
 constexpr sampler rep(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
@@ -147,9 +147,12 @@ static float billowLod(texture2d<float> t, float2 p, int oct, float lod) {
     return s / n;
 }
 
+// far puffs flatten into mist instead of shimmering
+static float cloudCalm(float2 xz) { return 0.10 + 0.90 * exp(-length(xz) / 1500.0); }
+
 static float cloudTopAt(texture2d<float> nt, float2 xz, float time, float base, float amp, int oct, float lod) {
     float2 q = xz / 430.0 + float2(time * 0.009, time * 0.003);
-    float calm = 0.10 + 0.90 * exp(-length(xz) / 1500.0);      // far puffs flatten into mist instead of shimmering
+    float calm = cloudCalm(xz);
     float big = nt.sample(rep, q * 0.27 / 32.0, level(0)).w - 0.5;
     return base + clamp((billowLod(nt, q, oct, lod) - 0.42) * 1.35 + big * 1.5, -1.0, 1.0) * amp * calm;
 }
@@ -180,7 +183,11 @@ static float3 applyAir(float3 col, float3 P, constant Uniforms& u, texture2d<flo
         const int steps = 36;
         float foot = 2 * u.camUp.w / u.camFwd.w / max(-dir.y, 0.02) / 27.0;   // pixel footprint in noise texels, per metre
         float dt = (t1 - t0) / float(steps), prev = 1, hit = -1;
-        for (int i = 1; i <= steps; i++) {
+        // Puffs only get flatter further out, so none can be higher than the tallest possible one where the ray enters.
+        // Skip the steps above that, twice over because the new starting point is further out still.
+        float skip = t0;
+        for (int i = 0; i < 2; i++) skip = max(skip, (sea + amp * cloudCalm((cam + dir * skip).xz) - cam.y) / dir.y);
+        for (int i = max(1, int((skip - t0) / dt) - 1); i <= steps; i++) {
             float t = t0 + dt * float(i);
             float3 q = cam + dir * t;
             float gap = q.y - cloudTop(nt, q.xz, time, sea, amp, 3, max(0.0, log2(t * foot)));
@@ -267,12 +274,15 @@ vertex POut propVS(uint id [[vertex_id]], const device PV* v [[buffer(1)]], cons
 }
 
 // firelight, falling off in the hard rings of a cel painting
-static float3 firelight(float3 P, float3 N, float soft, constant Uniforms& u, const device float4* occ, float jitter) {
+static float3 firelight(float3 P, float3 N, float soft, constant Uniforms& u, const device float4* occ, constant uint* sectors, float jitter) {
     float3 L = u.firePos.xyz - P; float d = length(L); L /= d;
     if (d > 16) return 0;
     float ndl = saturate(dot(N, L) * (1 - soft) + soft);
     float sh = 1;
-    if (d < 9) for (int i = 0; i < int(u.misc.x); i++) {
+    // only the objects that can stand between the fire and this direction; the same shadows as checking them all
+    uint left = d < 9 ? sectors[uint((atan2(-L.z, -L.x) / M_PI_F + 1) * 32) & 63] : 0;
+    while (left != 0 && sh > 0) {
+        uint i = ctz(left); left &= left - 1;
         float3 c = occ[i].xyz - P; float R = occ[i].w;
         float along = dot(c, L);
         if (along <= 0 || along > d || dot(c, c) < R * R * 1.7) continue;
@@ -291,7 +301,7 @@ static float logGlow(texture2d<float> nt, float4 c, float t) { return ss(0.50, 0
 static float coalGlow(texture2d<float> nt, float2 xz, float t) { return ss(0.36, 0.60, fbm(nt, xz * 16.0 + float2(t * 0.11, -t * 0.07), 3)); }
 static float glitter(float h, float3 V, float t) { return ss(0.90, 1.0, sin(h * 400 + t * 1.3 + dot(V.xz, float2(60, 47)))); }
 
-fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]], const device float4* occ [[buffer(2)]],
+fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]], const device float4* occ [[buffer(2)]], constant uint* sectors [[buffer(3)]],
                        texture2d<float> nt [[texture(0)]]) {
     float3 P = in.wp, N = normalize(in.n), V = normalize(u.camPos.xyz - P);
     int m = int(in.mat + 0.5);
@@ -349,7 +359,7 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
     float camD = length(P - u.camPos.xyz);
     if (camD < 40) {
         amb *= mix(float3(0.58, 0.60, 0.68), float3(0.76, 0.77, 0.84), snow);            // the ledge is in evening shade, so the fire owns it
-        float3 fl = firelight(P, N, soft, u, occ, n1 * 0.05) * mix(0.55, 1.0, in.ao);
+        float3 fl = firelight(P, N, soft, u, occ, sectors, n1 * 0.05) * mix(0.55, 1.0, in.ao);
         amb = amb * (1 - saturate(fl.r * mix(float3(0.2, 0.45, 0.85), float3(0.12, 0.28, 0.62), snow))) + alb * fl * 1.05;
         amb = min(amb, float3(0.985, 0.93, 0.93));   // painted surfaces never glow; only flame does
         // cool rim against the bright valley
