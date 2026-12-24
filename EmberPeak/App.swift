@@ -33,6 +33,20 @@ enum Desktop {
     }
 }
 
+extension NSScreen {
+    /// The pixels worth drawing. At some display sizes macOS works on a larger picture and shrinks it to fit the panel,
+    /// so filling that one would only cost time and memory.
+    var usefulPixels: CGSize {
+        let full = CGSize(width: frame.width * backingScaleFactor, height: frame.height * backingScaleFactor)
+        guard let id = deviceDescription[.init("NSScreenNumber")] as? CGDirectDisplayID,
+              let modes = CGDisplayCopyAllDisplayModes(id, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode],
+              let panel = modes.filter({ $0.ioFlags & UInt32(kDisplayModeNativeFlag) != 0 }).map({ Double($0.pixelWidth * $0.pixelHeight) }).max()
+        else { return full }
+        let k = min(1, (panel / Double(full.width * full.height)).squareRoot())       // by area, so a rotated screen works too
+        return CGSize(width: (full.width * k).rounded(), height: (full.height * k).rounded())
+    }
+}
+
 final class WallpaperView: MTKView, MTKViewDelegate {
     let renderer: Renderer
     private var last = CACurrentMediaTime(), lastMouse = CGPoint.zero, lastMoved = 0.0
@@ -57,9 +71,11 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         isPaused = false
     }
 
-    init(frame: CGRect, renderer: Renderer) {
+    init(frame: CGRect, pixels: CGSize, renderer: Renderer) {
         self.renderer = renderer
         super.init(frame: frame, device: renderer.shared.device)
+        autoResizeDrawable = false
+        drawableSize = pixels
         colorPixelFormat = SharedResources.output
         colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         framebufferOnly = true
@@ -95,14 +111,15 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         last = now
         if let s = window?.screen {
             let m = NSEvent.mouseLocation
-            if m != lastMouse { lastMouse = m; lastMoved = now }
-            renderer.sim.cursor = s.frame.contains(m) ? Self.ndc(m, s.frame) : nil
+            let here = s.frame.contains(m)
+            if m != lastMouse { lastMouse = m; if here { lastMoved = now } }
+            renderer.sim.cursor = here ? Self.ndc(m, s.frame) : nil
         }
-        // On battery, ease off while there is nothing to react to. 40 only divides evenly into a 120 Hz display.
+        // Ease off while there is nothing to react to: with two screens it halves the power. 40 only divides evenly into a 120 Hz display.
         let reacting = endingStart != nil || now - lastMoved < 2.5 || renderer.sim.stoke > 0.15
         let calm = (window?.screen?.maximumFramesPerSecond ?? 60) % 40 == 0 ? 40 : 60
         let governor = renderer.shared.governor
-        let fps = saver && endingStart == nil ? 24 : governor.lowRate ? (calm == 40 ? 40 : 30) : onBattery && !reacting ? calm : 60
+        let fps = saver && endingStart == nil ? 24 : governor.lowRate ? (calm == 40 ? 40 : 30) : reacting ? 60 : calm
         if fps != preferredFramesPerSecond { preferredFramesPerSecond = fps }
         renderer.renderScale = min(saver ? 0.5 : onBattery ? 0.8 : 1, governor.scale)
 
@@ -125,13 +142,15 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         renderer.sim.step(dt, aspect: Float(drawableSize.width / drawableSize.height), pace: pace)
         renderer.draw(to: drawable.texture, commandBuffer: cb)
         if revealed != nil, endingStart == nil {
+            let done = Finished()
             cb.addCompletedHandler { [weak self] cb in
                 let start = cb.gpuStartTime, end = cb.gpuEndTime
+                done.time = end
                 DispatchQueue.main.async { self?.renderer.shared.governor.worked(from: start, to: end) }
             }
             drawable.addPresentedHandler { [weak self] d in
-                let t = d.presentedTime
-                DispatchQueue.main.async { self?.shown(at: t, fps: fps) }
+                let t = d.presentedTime, ready = done.time
+                DispatchQueue.main.async { self?.shown(at: t, ready: ready, fps: fps) }
             }
         }
         cb.present(drawable, afterMinimumDuration: 0.9 / Double(fps))      // never early, so the gaps stay even
@@ -139,12 +158,17 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         framesDrawn += 1
     }
 
-    private func shown(at t: Double, fps: Int) {
+    /// When the GPU finished a frame. Written before the frame is shown, read after.
+    private final class Finished: @unchecked Sendable { var time = 0.0 }
+
+    private func shown(at t: Double, ready: Double, fps: Int) {
         defer { lastShown = (t, fps) }
         guard t > 0, lastShown.time > 0, lastShown.fps == fps else { return }       // 0 means it was never displayed
         let gap = t - lastShown.time
         guard gap < 1 else { return }
-        renderer.shared.governor.shown(on: ObjectIdentifier(self), gap: gap, wanted: 1 / Double(fps), now: t)
+        // It takes macOS up to two refreshes to show a finished frame. Longer means macOS was busy, not us.
+        let ours = t - ready < 2 / Double(window?.screen?.maximumFramesPerSecond ?? 60)
+        renderer.shared.governor.shown(on: ObjectIdentifier(self), gap: gap, wanted: 1 / Double(fps), ours: ours, now: t)
     }
 
     /// Speed of the world, `t` seconds after the still has been replaced by the live scene.
@@ -220,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for (k, w) in kept where !shownOn.contains(k) { w.view.isPaused = true; w.window.orderOut(nil) }
         // start where this set of displays settled last time
-        let setup = "quality " + NSScreen.screens.map { "\(Int($0.frame.width * $0.backingScaleFactor))x\(Int($0.frame.height * $0.backingScaleFactor))" }.joined(separator: " ")
+        let setup = "quality " + NSScreen.screens.map { let p = $0.usefulPixels; return "\(Int(p.width))x\(Int(p.height))" }.joined(separator: " ")
         shared.governor.start(level: defaults.integer(forKey: setup))
         shared.governor.changed = { [weak self] in
             guard let self else { return }
@@ -239,7 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.canHide = false
             w.backgroundColor = .black
             w.alphaValue = 0
-            let v = WallpaperView(frame: CGRect(origin: .zero, size: screen.frame.size), renderer: Renderer(shared: shared,
+            let v = WallpaperView(frame: CGRect(origin: .zero, size: screen.frame.size), pixels: screen.usefulPixels, renderer: Renderer(shared: shared,
                 sim: .opening(snow: Snow.opening(for: defaults.double(forKey: "snow")), aspect: Float(screen.frame.width / screen.frame.height))))
             v.wallpaperZoom = wallpaperZoom(on: screen)
             w.contentView = v

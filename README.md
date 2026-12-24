@@ -33,8 +33,11 @@ It uses the cursor position and left mouse clicks only, so it needs no permissio
 
 ## Power
 
-60 fps, 40 fps on battery while the cursor rests (120 Hz displays only), 24 fps in Low Power Mode. Snow and embers get motion blur to match the rate. Drawing stops when windows cover the
-desktop, the display sleeps or the screen is locked. On battery the scene is drawn at 80% resolution.
+60 fps, 40 fps on a 120 Hz display while the cursor rests or is on another screen, 24 fps in Low Power Mode. Snow and
+embers get motion blur to match the rate. Drawing stops when windows cover the desktop, the display sleeps or the screen is
+locked. On battery the scene is drawn at 80% resolution.
+
+It never draws more pixels than the panel has, even when macOS works at a larger size and shrinks the result to fit.
 
 When frames reach the screen late because the GPU is busy, `EmberPeak/Governor.swift` lowers the resolution on every display
 (down to 50%), then the frame rate, and climbs back when there is room. The level is remembered per set of displays.

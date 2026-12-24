@@ -9,7 +9,7 @@ final class Governor {
     /// Even the lowest resolution was not enough: lower the frame rate too, and let motion blur hide it.
     private(set) var lowRate = false
 
-    private struct Seen { var frames = 0, late = 0, wanted = 0.0 }
+    private struct Seen { var frames = 0, late = 0, ours = 0, wanted = 0.0 }
     private var seen: [ObjectIdentifier: Seen] = [:]
     private var busy = 0.0, busyUntil = 0.0
     private var wasBad = false
@@ -30,16 +30,17 @@ final class Governor {
         busyUntil = max(busyUntil, end)
     }
 
-    /// One frame reached the screen after `gap` seconds instead of `wanted`.
-    func shown(on display: ObjectIdentifier, gap: Double, wanted: Double, now: Double) {
+    /// One frame reached the screen after `gap` seconds instead of `wanted`. `ours` is false when it was ready in time and
+    /// macOS was slow to show it. Drawing less would not help then, so those only count while the GPU has no time to spare.
+    func shown(on display: ObjectIdentifier, gap: Double, wanted: Double, ours: Bool, now: Double) {
         guard now > ignoreUntil else { since = ignoreUntil; busy = 0; return }
         seen[display, default: Seen()].frames += 1
-        if gap > wanted * 1.4 { seen[display]!.late += 1 }
+        if gap > wanted * 1.4 { seen[display]!.late += 1; if ours { seen[display]!.ours += 1 } }
         seen[display]!.wanted += wanted
         if since == 0 || now - since > 5 { since = now; calmSince = now; seen = [:]; busy = 0; return }      // just started or resumed
         let span = now - since
         guard span > 1.5 else { return }
-        let lateShare = seen.values.map { Double($0.late) / Double(max($0.frames, 1)) }.max() ?? 0
+        let lateShare = seen.values.map { Double(busy / span > 0.9 ? $0.late : $0.ours) / Double(max($0.frames, 1)) }.max() ?? 0
         // the share of the GPU we would need to show every frame, which can be more than all of it
         let share = seen.values.map { min($0.wanted / span, 1) }.min() ?? 1
         let load = busy / span / max(share, 0.1)
