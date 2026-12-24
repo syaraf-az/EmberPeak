@@ -66,6 +66,11 @@ final class Simulation {
     var pinned = false
     /// Below 1 narrows the view, to line up with a wallpaper that is cropped to fill the screen.
     var zoom: Float = 1
+    /// How far the camera stands to the left, so that a tall, narrow screen shows both the fire and the peak: 0 on wide
+    /// screens, 1 on a rotated 16:9 one. Moving sideways shifts the fire but hardly the mountain.
+    static func slide(for aspect: Float) -> Float { max(0, (1.1 - aspect) / (1.1 - 0.5625)) }
+    /// Replaces the slide for this screen's shape, to line up with a video recorded for another one.
+    var slide: Float?
     /// Set while quitting. The scene turns into it as it plays.
     var ending: Ending?
     /// The scene's own pose, kept apart from the blended one that is shown while quitting.
@@ -191,8 +196,9 @@ final class Simulation {
     }
 
     private func aim(aspect: Float) {
-        camera.pos = F3(0.10 + look.x * 0.25 + breathe.x * 0.07, 2.35 + look.y * 0.11 + breathe.y * 0.04, 6.3)
-        let yaw = look.x * 0.012 + breathe.x * 0.004, pitch = Float(-0.040) + look.y * 0.009 + breathe.y * 0.003
+        let slide = slide ?? Self.slide(for: aspect)
+        camera.pos = F3(0.10 - slide * 1.1 + look.x * 0.25 + breathe.x * 0.07, 2.35 + look.y * 0.11 + breathe.y * 0.04, 6.3)
+        let yaw = slide * 0.026 + look.x * 0.012 + breathe.x * 0.004, pitch = Float(-0.040) + look.y * 0.009 + breathe.y * 0.003
         camera.fwd = simd_normalize(F3(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)))
         camera.right = simd_normalize(simd_cross(camera.fwd, F3(0, 1, 0)))
         camera.up = simd_cross(camera.right, camera.fwd)

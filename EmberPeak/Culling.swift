@@ -8,7 +8,8 @@ enum Culling {
     static func poses(aspect: Float) -> [Camera] {
         let sim = Simulation()
         var out: [Camera] = []
-        for x: Float in [-1.15, 0, 1.15] { for y: Float in [-1.15, 0, 1.15] { out.append(sim.camera(look: F2(x, y), aspect: aspect)) } }
+        // a narrow screen also shows the middle of the scene, when it starts or ends over the lock screen video
+        for slide in Set([0, Simulation.slide(for: aspect)]) { sim.slide = slide; for x: Float in [-1.15, 0, 1.15] { for y: Float in [-1.15, 0, 1.15] { out.append(sim.camera(look: F2(x, y), aspect: aspect)) } } }
         return out
     }
 

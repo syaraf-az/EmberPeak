@@ -59,13 +59,16 @@ final class WallpaperView: MTKView, MTKViewDelegate {
     var isLive: Bool { revealed != nil }
     /// The zoom at which the scene lines up with the wallpaper underneath. It starts and ends there.
     var wallpaperZoom: Float = 1
-    private var endingZoom: Float = 1
+    /// Likewise for where the camera stands. Only differs from the usual place on narrow screens.
+    var wallpaperSlide: Float = 0
+    private var endingZoom: Float = 1, endingSlide: Float = 0
 
     /// Play the ending, which stops on the still.
     func end(snow: Float, frozen: Bool) {
         renderer.sim.ending = Ending(snow: snow, aspect: Float(bounds.width / bounds.height), frozen: frozen)
         if frozen { lastPace = 0 }
         endingZoom = renderer.sim.zoom
+        endingSlide = renderer.sim.slide ?? wallpaperSlide
         endingStart = CACurrentMediaTime()
         resumeClock()
         isPaused = false
@@ -133,11 +136,14 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         }
         var pace = revealed.map { Self.pace(after: now - $0) } ?? 0
         renderer.sim.zoom = wallpaperZoom + (1 - wallpaperZoom) * pace
+        renderer.sim.slide = wallpaperSlide + (Simulation.slide(for: Float(drawableSize.width / drawableSize.height)) - wallpaperSlide) * pace
         pace *= smooth(0, 0.6, Float(now - wokeAt))
         if let s = endingStart {
             renderer.sim.cursor = nil; renderer.sim.restingLook = .zero
             renderer.sim.ending?.play(to: now - s)
-            renderer.sim.zoom = endingZoom + (wallpaperZoom - endingZoom) * (renderer.sim.ending?.blend ?? 1)
+            let blend = renderer.sim.ending?.blend ?? 1
+            renderer.sim.zoom = endingZoom + (wallpaperZoom - endingZoom) * blend
+            renderer.sim.slide = endingSlide + (wallpaperSlide - endingSlide) * blend
             pace = lastPace         // carries on as it was while it fades into the ending
         }
         lastPace = pace
@@ -269,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.alphaValue = 0
             let v = WallpaperView(frame: CGRect(origin: .zero, size: screen.frame.size), pixels: screen.usefulPixels, renderer: Renderer(shared: shared,
                 sim: .opening(snow: Snow.opening(for: defaults.double(forKey: "snow")), aspect: Float(screen.frame.width / screen.frame.height))))
-            v.wallpaperZoom = wallpaperZoom(on: screen)
+            (v.wallpaperZoom, v.wallpaperSlide) = wallpaperView(on: screen)
             w.contentView = v
             w.setFrame(screen.frame, display: true)
             w.orderFront(nil)
@@ -281,9 +287,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The stills are made for each screen, but there is only one lock screen video, and macOS crops it to fill the others.
-    private func wallpaperZoom(on screen: NSScreen) -> Float {
-        guard !defaults.bool(forKey: "still"), LockScreen.isWallpaper, let video = LockScreen.videoAspect else { return 1 }
-        return min(1, video / Float(screen.frame.width / screen.frame.height))
+    private func wallpaperView(on screen: NSScreen) -> (zoom: Float, slide: Float) {
+        let aspect = Float(screen.frame.width / screen.frame.height), usual = Simulation.slide(for: aspect)
+        guard !defaults.bool(forKey: "still"), LockScreen.isWallpaper, let video = LockScreen.videoAspect else { return (1, usual) }
+        return (min(1, video / aspect), video < aspect ? usual : Simulation.slide(for: video))
     }
 
     /// Stop drawing whenever nobody can see it.
@@ -441,7 +448,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let before = visible[0].view.framesDrawn
         let snow = Snow.opening(for: defaults.double(forKey: "snow"))
         for w in visible {
-            w.view.wallpaperZoom = wallpaperZoom(on: w.screen)
+            (w.view.wallpaperZoom, w.view.wallpaperSlide) = wallpaperView(on: w.screen)
             w.view.end(snow: snow, frozen: paused)
         }
         // As the wallpaper, the video rests wherever it stopped after unlocking. Restarting it, hidden behind the ending,
