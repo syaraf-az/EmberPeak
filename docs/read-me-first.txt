@@ -13,7 +13,8 @@ You only do this once.
 GOOD TO KNOW
 - It changes your desktop picture to a matching still, which is what you see when EmberPeak isn't running.
   To go back, choose Wallpaper & Lock Screen > Don't Change My Wallpaper in its menu, then pick your own in System Settings.
-- Everything is in its menu bar icon: snow amount (Auto drifts between levels), pause, Low Power Mode, quit.
+- Everything is in its menu bar icon: snow amount (Auto drifts between levels), pause, Low Power Mode (follows your
+  Mac's own unless you change it), quit.
 - Click the campfire to stoke it. Click elsewhere for a gust. If a click also moves your windows aside, that's a macOS
   setting: System Settings > Desktop & Dock > "Click wallpaper to reveal desktop".
 - "Moving Video", in the same menu, animates the lock screen and is experimental. It records a video first, which can take

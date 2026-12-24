@@ -204,7 +204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         Snow.startClock()
-        defaults.register(defaults: ["snow": 0.6, "saver": false, "still": true])
+        defaults.register(defaults: ["snow": 0.6, "still": true])
+        if defaults.bool(forKey: "saver") { defaults.set(LowPower.on.rawValue, forKey: "lowPower") }    // the on/off switch before 0.7
+        defaults.removeObject(forKey: "saver")
         do { shared = try SharedResources(shaderURL: shaderURL) } catch {
             NSLog("EmberPeak could not start: \(error)")
             NSApp.terminate(nil); return
@@ -302,16 +304,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func apply(_ open: [Double]) {
         if quitting { return }
         let battery = (IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() as String?) == kIOPMBatteryPowerKey
+        let saver = lowPower.isActive
         for ((_, view, _), open) in zip(walls, open) {
             view.onBattery = battery
-            view.saver = defaults.bool(forKey: "saver")
+            view.saver = saver
             view.renderer.sim.snowTarget = Snow.amount(for: defaults.double(forKey: "snow"))
             let stop = paused || asleep || locked || (!Self.diagnose && open < 0.02)
             if view.isPaused != stop {
                 if !stop { view.wake() }
                 view.isPaused = stop
             }
-            if Self.diagnose { print("frames \(view.framesDrawn) paused \(view.isPaused) battery \(battery) drawable \(Int(view.drawableSize.width))x\(Int(view.drawableSize.height)) level \(view.window!.level.rawValue)"); fflush(stdout) }
+            if Self.diagnose { print("frames \(view.framesDrawn) paused \(view.isPaused) battery \(battery) saver \(view.saver) drawable \(Int(view.drawableSize.width))x\(Int(view.drawableSize.height)) level \(view.window!.level.rawValue)"); fflush(stdout) }
         }
         // While windows cover the desktop, look more often, so it is moving again as soon as they get out of the way.
         if !watching, !paused, !asleep, !locked, walls.contains(where: { $0.view.isPaused }) {
@@ -324,6 +327,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let w = walls.first(where: { $0.screen.frame.contains(p) }), !w.view.isPaused, Desktop.isExposed(at: p) else { return }
         w.view.renderer.sim.click(at: WallpaperView.ndc(p, w.screen.frame))
     }
+
+    // MARK: Low Power Mode
+
+    private enum LowPower: Int, CaseIterable {
+        case auto, on, off
+
+        var title: String {
+            switch self {
+            case .auto: "Automatic"
+            case .on: "On"
+            case .off: "Off"
+            }
+        }
+        /// Looked up every second with the rest, so a change on the Mac needs no notification.
+        var isActive: Bool { self == .on || (self == .auto && ProcessInfo.processInfo.isLowPowerModeEnabled) }
+    }
+
+    private var lowPower: LowPower { LowPower(rawValue: defaults.integer(forKey: "lowPower")) ?? .auto }
+
+    @objc private func setLowPower(_ s: NSMenuItem) { defaults.set(s.representedObject as? Int ?? 0, forKey: "lowPower"); refresh() }
 
     // MARK: Still wallpaper
 
@@ -464,7 +487,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         snow.submenu = sub
         menu.addItem(snow)
-        menu.addItem(item("Low Power Mode", #selector(toggleSaver), on: defaults.bool(forKey: "saver")))
+        let power = NSMenuItem(title: "Low Power Mode", action: nil, keyEquivalent: ""), modes = NSMenu()
+        for m in LowPower.allCases {
+            let i = item(m.title, #selector(setLowPower(_:)), on: m == lowPower, value: m.rawValue)
+            if m == .auto { i.toolTip = "Follows the Low Power Mode of this Mac." }
+            modes.addItem(i)
+        }
+        power.submenu = modes
+        menu.addItem(power)
         let paper = NSMenuItem(title: lockBusy ? "Wallpaper & Lock Screen (preparing…)" : "Wallpaper & Lock Screen", action: nil, keyEquivalent: ""), choices = NSMenu()
         let chosen = wallpaper
         for w in Wallpaper.allCases {
@@ -483,7 +513,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func stoke() { walls.forEach { $0.view.renderer.sim.stokeFire() } }
     @objc private func togglePause() { paused.toggle(); refresh() }
     @objc private func setSnow(_ s: NSMenuItem) { defaults.set(s.representedObject as? Double ?? 0.6, forKey: "snow"); refresh(); updateStill() }
-    @objc private func toggleSaver() { defaults.set(!defaults.bool(forKey: "saver"), forKey: "saver"); refresh() }
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
