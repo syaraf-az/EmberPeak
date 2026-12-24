@@ -308,24 +308,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         still.apply(to: walls.map(\.screen), snow: Snow.opening(for: defaults.double(forKey: "snow")))
     }
 
-    @objc private func toggleStill() {
-        let on = !defaults.bool(forKey: "still")
-        defaults.set(on, forKey: "still")
-        if on { updateStill() } else { openWallpaperSettings() }
-    }
-
     /// macOS has no call for selecting an aerial, so let the user pick.
     private func openWallpaperSettings() {
         if let u = URL(string: "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension") { NSWorkspace.shared.open(u) }
     }
 
-    // MARK: Lock screen
+    // MARK: Wallpaper and lock screen
 
+    /// What macOS shows when EmberPeak isn't drawing, which includes the lock screen.
+    private enum Wallpaper: Int, CaseIterable {
+        case still, video, own
+
+        var title: String {
+            switch self {
+            case .still: "Still Picture"
+            case .video: "Moving Video (Experimental)"
+            case .own: "Don't Change My Wallpaper"
+            }
+        }
+        var help: String {
+            switch self {
+            case .still: "Sets a picture of the scene as the wallpaper of every screen. The lock screen shows it too, without movement."
+            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Screens of another shape show it cropped."
+            case .own: "Leaves the wallpaper to you, and takes EmberPeak's video out of System Settings."
+            }
+        }
+    }
+
+    private var wallpaper: Wallpaper { defaults.bool(forKey: "still") ? .still : LockScreen.isRegistered ? .video : .own }
     private var lockBusy = false
 
-    /// Unticked also means macOS was updated or dropped it: one click puts it back.
-    @objc private func toggleLockScreen() {
-        let add = !LockScreen.isRegistered
+    @objc private func chooseWallpaper(_ s: NSMenuItem) {
+        guard let choice = (s.representedObject as? Int).flatMap(Wallpaper.init) else { return }
+        let video = LockScreen.isRegistered
+        switch choice {
+        case .still:
+            defaults.set(true, forKey: "still")
+            updateStill()
+        case .video where !video: changeVideo(add: true)
+        case .own where video:
+            defaults.set(false, forKey: "still")
+            changeVideo(add: false)
+        case .video, .own:
+            defaults.set(false, forKey: "still")
+            openWallpaperSettings()
+        }
+    }
+
+    /// Adding is also needed again after a macOS update, which `isRegistered` reports as not being there.
+    private func changeVideo(add: Bool) {
         lockBusy = true
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let result = Result { if add { try LockScreen.register() } else { LockScreen.unregister() } }
@@ -365,7 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // As the wallpaper, the video rests wherever it stopped after unlocking. Restarting it, hidden behind the ending,
         // sends it back to its first frame, which is the one the ending stops on.
-        if LockScreen.isWallpaper { DispatchQueue.global(qos: .userInitiated).async { LockScreen.reload() } }
+        if !defaults.bool(forKey: "still"), LockScreen.isWallpaper { DispatchQueue.global(qos: .userInitiated).async { LockScreen.reload() } }
         // Common modes, because AppKit runs a modal loop while it waits for the reply.
         let t = Timer(timeInterval: Ending.length + 0.05, repeats: false) { _ in
             NSAnimationContext.runAnimationGroup({ c in
@@ -407,10 +438,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         snow.submenu = sub
         menu.addItem(snow)
         menu.addItem(item("Low Power Mode", #selector(toggleSaver), on: defaults.bool(forKey: "saver")))
-        menu.addItem(item("Matching Still Wallpaper", #selector(toggleStill), on: defaults.bool(forKey: "still")))
-        let lock = item(lockBusy ? "Lock Screen Video (preparing…)" : "Lock Screen Video", #selector(toggleLockScreen), on: LockScreen.isRegistered)
-        if lockBusy { lock.action = nil }
-        menu.addItem(lock)
+        let paper = NSMenuItem(title: lockBusy ? "Wallpaper & Lock Screen (preparing…)" : "Wallpaper & Lock Screen", action: nil, keyEquivalent: ""), choices = NSMenu()
+        let chosen = wallpaper
+        for w in Wallpaper.allCases {
+            let i = item(w.title, #selector(chooseWallpaper), on: w == chosen, value: w.rawValue)
+            i.toolTip = w.help
+            if lockBusy { i.action = nil }
+            choices.addItem(i)
+        }
+        paper.submenu = choices
+        menu.addItem(paper)
         menu.addItem(item("Open at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit EmberPeak", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))

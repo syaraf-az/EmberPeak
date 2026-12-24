@@ -19,8 +19,8 @@ Open `EmberPeak.xcodeproj` and press Run, or from a terminal:
 
 Run uses the Release configuration, because generating the scene takes over ten seconds in Debug.
 
-It replaces your desktop picture with a matching still (see [Still wallpaper](#still-wallpaper)). To go back, untick
-"Matching Still Wallpaper" in its menu and pick your own in System Settings.
+It replaces your desktop picture with a matching still (see [Still wallpaper](#still-wallpaper)). To go back, choose
+Wallpaper & Lock Screen > Don't Change My Wallpaper in its menu and pick your own in System Settings.
 
 Quit, pause, snow amount, Low Power Mode and Open at Login are in the flame icon in the menu bar.
 
@@ -49,18 +49,17 @@ video goes back to its first frame, which is the same moment. macOS crops the vi
 there the scene zooms to match while it starts and ends.
 Pictures live in `~/Library/Application Support/EmberPeak`, next to `previous-wallpaper-settings.plist`, a copy of the
 wallpaper settings from before the first change. Pictures from earlier builds are deleted once no Space shows them.
-Turning off "Matching Still Wallpaper" in the menu opens Wallpaper
-settings so you can pick another one.
+Choosing Wallpaper & Lock Screen > Don't Change My Wallpaper in the menu opens Wallpaper settings so you can pick another one.
 
 ## Lock screen
 
-"Lock Screen Video" in the menu adds EmberPeak to the aerials in System Settings > Wallpaper > Landscape and opens that
-page, where you pick it. The lock screen then plays a 24 second loop of the scene. It is a recording, so it does not
-react to input. Click the menu item again to remove it.
+Wallpaper & Lock Screen > Moving Video in the menu adds EmberPeak to the aerials in System Settings > Wallpaper > Landscape
+and opens that page, where you pick it. The lock screen then plays a 24 second loop of the scene. It is a recording, so it
+does not react to input. "Still Picture" replaces it as the wallpaper; "Don't Change My Wallpaper" also removes it.
 
 This is not supported by Apple. macOS normally reads its aerials from a list inside the system; an undocumented
 preference (`AerialManifestLocalPathOverride` in `com.apple.wallpaper.aerial`) points it at our copy of that list with one
-entry added. Nothing of Apple's is changed. After a macOS update the tick disappears: click once to rebuild the copy, so
+entry added. Nothing of Apple's is changed. After a macOS update the tick moves away: choose Moving Video again to rebuild the copy, so
 new Apple aerials show up too. Adding or removing restarts Apple's two wallpaper processes, so the desktop may flash.
 
 The video has to be HEVC with temporal layers (`NumberOfTemporalLayers` in `EmberPeak/Recorder.swift`). Apple's player slows
@@ -70,7 +69,6 @@ If the lock screen looks frozen, check **Show on all Spaces** in System Settings
 of the Space you lock from, and a Space still set to the EmberPeak picture looks just like a paused video.
 
 After changing how the scene looks: `EmberPeak --lockscreen record`, then `--lockscreen add` (also `remove`, `status`).
-Turn "Matching Still Wallpaper" off while using the aerial, or the app will set the still again.
 
 ## Layout
 
