@@ -66,8 +66,26 @@ final class WallpaperView: MTKView, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
+    /// Waiting for a drawable can take up to a second while a display is plugged in or out. Doing it here keeps the main
+    /// thread free: macOS holds up every screen until each app has answered that the displays changed.
+    private let waiting = DispatchQueue(label: "EmberPeak.drawable", qos: .userInteractive, autoreleaseFrequency: .workItem)
+    private var isWaiting = false
+
     func draw(in view: MTKView) {
         if skip > 0 { skip -= 1; return }
+        guard !isWaiting, drawableSize.width > 1, let layer = layer as? CAMetalLayer else { return }
+        isWaiting = true
+        waiting.async { [weak self] in
+            let drawable = layer.nextDrawable()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isWaiting = false
+                if let drawable, !self.isPaused { self.draw(to: drawable) }
+            }
+        }
+    }
+
+    private func draw(to drawable: CAMetalDrawable) {
         let now = CACurrentMediaTime()
         let dt = Float(min(now - last, 0.1))
         last = now
@@ -84,7 +102,7 @@ final class WallpaperView: MTKView, MTKViewDelegate {
         if fps != preferredFramesPerSecond { preferredFramesPerSecond = fps }
         renderer.renderScale = min(saver ? 0.5 : onBattery ? 0.8 : 1, governor.scale)
 
-        guard drawableSize.width > 1, let drawable = currentDrawable, let cb = renderer.shared.queue.makeCommandBuffer() else { return }
+        guard let cb = renderer.shared.queue.makeCommandBuffer() else { return }
         // Hold the opening frame until it is on screen, fade it in over the matching still, then let time start flowing.
         if framesDrawn == 3, revealed == nil {
             revealed = now + 0.35
