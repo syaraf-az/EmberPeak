@@ -9,9 +9,9 @@ enum Recorder {
     static func runCommandLine(_ args: [String], shaderURL: URL) -> Int32 {
         func value(_ k: String) -> String? { args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         guard let out = value("--record") else { print("--record needs a file name"); return 2 }
-        let main = NSScreen.main.map { ($0.frame.width * $0.backingScaleFactor, $0.frame.height * $0.backingScaleFactor) } ?? (3840, 2160)
+        let wanted = LockScreen.wantedSize
         let parts = value("--size")?.split(separator: "x").compactMap { Int($0) } ?? []
-        let w = parts.count == 2 ? parts[0] : Int(main.0), h = parts.count == 2 ? parts[1] : Int(main.1)
+        let w = parts.count == 2 ? parts[0] : Int(wanted.width), h = parts.count == 2 ? parts[1] : Int(wanted.height)
         do {
             try record(to: URL(fileURLWithPath: out), shaderURL: shaderURL, width: w, height: h,
                        seconds: Double(value("--seconds") ?? "24") ?? 24, fps: Int(value("--fps") ?? "240") ?? 240)

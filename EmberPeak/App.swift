@@ -353,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var help: String {
             switch self {
             case .still: "Sets a picture of the scene as the wallpaper of every screen. The lock screen shows it too, without movement."
-            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Screens of another shape show it cropped."
+            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Choose it again after connecting a wider or sharper screen, to record it for that one."
             case .own: "Leaves the wallpaper to you, and takes EmberPeak's video out of System Settings."
             }
         }
@@ -369,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .still:
             defaults.set(true, forKey: "still")
             updateStill()
-        case .video where !video: changeVideo(add: true)
+        case .video where !video || LockScreen.needsRecording: changeVideo(add: true)
         case .own where video:
             defaults.set(false, forKey: "still")
             changeVideo(add: false)
@@ -382,8 +382,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Adding is also needed again after a macOS update, which `isRegistered` reports as not being there.
     private func changeVideo(add: Bool) {
         lockBusy = true
+        let recording = add && LockScreen.needsRecording
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let result = Result { if add { try LockScreen.register() } else { LockScreen.unregister() } }
+            let result = Result { if add { try LockScreen.register(recording: recording) } else { LockScreen.unregister() } }
             if case .success = result {
                 // an open Settings window keeps showing the old list
                 NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").forEach { $0.terminate() }

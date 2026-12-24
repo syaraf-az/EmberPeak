@@ -48,8 +48,9 @@ The app sets the system wallpaper to a picture of the scene's opening moment, on
 It always starts on that same moment, fades in over the picture, then eases into motion. Quitting always plays the same
 ending: the scene blends into the last moments before the picture, slows down and stops exactly on it.
 If the lock screen video is the wallpaper instead, quitting restarts Apple's wallpaper processes behind the ending, so the
-video goes back to its first frame, which is the same moment. macOS crops the video to fill a screen of another shape, so
-there the scene zooms to match while it starts and ends.
+video goes back to its first frame, which is the same moment. There is one video for all screens, recorded as wide as the
+widest one connected, and macOS cuts off its sides on the others. After connecting a wider or sharper screen, choose Moving
+Video again to record it for that one. Until then the scene zooms to match the cropped video while it starts and ends.
 Pictures live in `~/Library/Application Support/EmberPeak`, next to `previous-wallpaper-settings.plist`, a copy of the
 wallpaper settings from before the first change. Pictures from earlier builds are deleted once no Space shows them.
 Choosing Wallpaper & Lock Screen > Don't Change My Wallpaper in the menu opens Wallpaper settings so you can pick another one.

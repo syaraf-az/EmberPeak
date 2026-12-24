@@ -44,16 +44,35 @@ enum LockScreen {
         return settings.range(of: Data(asset.utf8)) != nil
     }
 
-    /// Width over height of the video in use. It has the shape of the screen it was recorded on.
-    static var videoAspect: Float? {
+    /// The video suits every connected screen: as wide as the widest, because macOS crops it to fill the others and the
+    /// scene is equally tall on all of them, and as sharp as the sharpest. Playing more pixels than this at 240 fps is untested.
+    static var wantedSize: CGSize {
+        let screens = NSScreen.screens.map(\.usefulPixels).filter { $0.height > 0 }
+        guard let aspect = screens.map({ $0.width / $0.height }).max(), let height = screens.map(\.height).max() else { return CGSize(width: 3840, height: 2160) }
+        let k = min(1, (5120 * 2160 / (height * height * aspect)).squareRoot())
+        func even(_ v: Double) -> Double { (v / 2).rounded() * 2 }      // the encoder needs even sizes
+        return CGSize(width: even(height * aspect * k), height: even(height * k))
+    }
+
+    /// Whether to record again, because there is no video yet or a screen has been added that it is too small for.
+    static var needsRecording: Bool {
+        guard hasRecording, let size = size(of: movie) else { return true }
+        let wanted = wantedSize
+        return size.width < wanted.width * 0.95 || size.height < wanted.height * 0.95
+    }
+
+    /// Width over height of the video in use.
+    static var videoAspect: Float? { size(of: video).map { Float($0.width / $0.height) } }
+
+    private static func size(of movie: URL) -> CGSize? {
         let done = DispatchSemaphore(value: 0)
         var size: CGSize?
         Task.detached {
-            size = try? await AVURLAsset(url: video).loadTracks(withMediaType: .video).first?.load(.naturalSize)
+            size = try? await AVURLAsset(url: movie).loadTracks(withMediaType: .video).first?.load(.naturalSize)
             done.signal()
         }
         guard done.wait(timeout: .now() + 0.5) == .success, let size, size.height > 0 else { return nil }
-        return Float(size.width / size.height)
+        return size
     }
 
     static var hasRecording: Bool { [movie, thumb].allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
@@ -81,8 +100,8 @@ enum LockScreen {
         try FileManager.default.moveItem(at: part, to: movie)
     }
 
-    static func register() throws {
-        if !hasRecording { try record() }
+    static func register(recording: Bool) throws {
+        if recording { try record() }
         let fm = FileManager.default
         guard var root = try JSONSerialization.jsonObject(with: Data(contentsOf: system.appendingPathComponent("entries.json"))) as? Entry,
               var assets = root["assets"] as? [Entry], var categories = root["categories"] as? [Entry],
@@ -127,12 +146,12 @@ enum LockScreen {
     static func runCommandLine(_ args: [String]) -> Int32 {
         do {
             switch args.last {
-            case "add": try register(); reload()
+            case "add": try register(recording: needsRecording); reload()
             case "remove": unregister(); reload()
             case "record": try record()
             default: break
             }
-            print("registered: \(isRegistered), recorded: \(hasRecording)")
+            print("registered: \(isRegistered), recorded: \(hasRecording), needs recording: \(needsRecording)")
             return 0
         } catch { print("failed: \(error.localizedDescription)"); return 1 }
     }
