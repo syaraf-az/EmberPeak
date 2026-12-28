@@ -65,7 +65,7 @@ final class WallpaperView: MTKView, MTKViewDelegate {
 
     /// Play the ending, which stops on the still.
     func end(snow: Float, frozen: Bool) {
-        renderer.sim.ending = Ending(snow: snow, aspect: Float(bounds.width / bounds.height), frozen: frozen)
+        renderer.sim.ending = Ending(renderer.shared.kind, snow: snow, aspect: Float(bounds.width / bounds.height), frozen: frozen)
         if frozen { lastPace = 0 }
         endingZoom = renderer.sim.zoom
         endingSlide = renderer.sim.slide ?? wallpaperSlide
@@ -213,10 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.register(defaults: ["snow": 0.6, "still": true])
         if defaults.bool(forKey: "saver") { defaults.set(LowPower.on.rawValue, forKey: "lowPower") }    // the on/off switch before 0.7
         defaults.removeObject(forKey: "saver")
-        do { shared = try SharedResources(shaderURL: shaderURL) } catch {
+        do { shared = try SharedResources(shaderURL: shaderURL, kind: .chosen) } catch {
             NSLog("EmberPeak could not start: \(error)")
             NSApp.terminate(nil); return
         }
+        still = StillWallpaper(shared: shared)
         buildStatusItem()
         rebuildWindows()
 
@@ -236,7 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(t, forMode: .common)
         timer = t
         // Late enough for macOS to have saved the still that was set on launch.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.still.cleanUp() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.still?.cleanUp() }
     }
 
     @objc private func rebuildWindows() {
@@ -274,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.backgroundColor = .black
             w.alphaValue = 0
             let v = WallpaperView(frame: CGRect(origin: .zero, size: screen.frame.size), pixels: screen.usefulPixels, renderer: Renderer(shared: shared,
-                sim: .opening(snow: Snow.opening(for: defaults.double(forKey: "snow")), aspect: Float(screen.frame.width / screen.frame.height))))
+                sim: .opening(shared.kind, snow: Snow.opening(for: defaults.double(forKey: "snow")), aspect: Float(screen.frame.width / screen.frame.height))))
             (v.wallpaperZoom, v.wallpaperSlide) = wallpaperView(on: screen)
             w.contentView = v
             w.setFrame(screen.frame, display: true)
@@ -335,6 +336,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         w.view.renderer.sim.click(at: WallpaperView.ndc(p, w.screen.frame))
     }
 
+    // MARK: Scenes
+
+    private var preparing = false
+
+    /// Builds the other scene in the background, then fades it in over the one that is showing.
+    @objc private func chooseScene(_ s: NSMenuItem) {
+        guard let kind = (s.representedObject as? Int).flatMap(SceneKind.init), kind != shared.kind, !preparing else { return }
+        preparing = true
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let made = Result { try SharedResources(shaderURL: shaderURL, kind: kind) }
+            DispatchQueue.main.async { [self] in
+                preparing = false
+                if quitting { return }
+                switch made {
+                case .success(let new): show(new)
+                case .failure(let error): show(error)
+                }
+            }
+        }
+    }
+
+    private func show(_ new: SharedResources) {
+        let old = walls
+        shared.governor.changed = {}
+        shared = new
+        still = StillWallpaper(shared: new)
+        SceneKind.chosen = new.kind
+        paused = false          // a new scene only appears once it is drawn
+        walls = []; shownOn = []
+        rebuildWindows()
+        retire(old.map { ($0.window, $0.view) }, tries: 20)
+    }
+
+    /// Closes the previous scene's windows once the new ones cover them, or can't be seen anyway.
+    private func retire(_ old: [(window: NSWindow, view: WallpaperView)], tries: Int) {
+        let ready = tries == 0 || walls.allSatisfy { $0.view.isLive || $0.view.isPaused }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            if quitting { return }
+            guard ready else { return retire(old, tries: tries - 1) }
+            for w in old { w.view.isPaused = true; w.window.orderOut(nil); w.window.contentView = nil }
+        }
+    }
+
     // MARK: Low Power Mode
 
     private enum LowPower: Int, CaseIterable {
@@ -357,7 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Still wallpaper
 
-    private lazy var still = StillWallpaper(shared: shared)
+    private var still: StillWallpaper!
 
     private func updateStill() {
         guard defaults.bool(forKey: "still") else { return }
@@ -385,7 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var help: String {
             switch self {
             case .still: "Sets a picture of the scene as the wallpaper of every screen. The lock screen shows it too, without movement."
-            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Choose it again after an update that changes the scene, or after connecting a wider or sharper screen."
+            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Choose it again after picking another scene, after an update that changes it, or after connecting a wider or sharper screen."
             case .own: "Leaves the wallpaper to you, and takes EmberPeak's video out of System Settings."
             }
         }
@@ -488,6 +532,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Stoke the Fire", #selector(stoke)))
         menu.addItem(item("Pause", #selector(togglePause), on: paused))
         menu.addItem(.separator())
+        let scene = NSMenuItem(title: preparing ? "Scene (preparing…)" : "Scene", action: nil, keyEquivalent: ""), scenes = NSMenu()
+        for k in SceneKind.allCases {
+            let i = item(k.title, #selector(chooseScene), on: k == shared.kind, value: k.rawValue)
+            if preparing || lockBusy { i.action = nil }
+            scenes.addItem(i)
+        }
+        scene.submenu = scenes
+        menu.addItem(scene)
         let snow = NSMenuItem(title: "Snow", action: nil, keyEquivalent: ""), sub = NSMenu()
         for (name, v) in Snow.menu {
             sub.addItem(item(name, #selector(setSnow(_:)), on: defaults.double(forKey: "snow") == v, value: v))

@@ -21,7 +21,7 @@ final class StillWallpaper {
     func apply(to screens: [NSScreen], snow: Float) {
         for screen in screens {
             let w = Int(screen.frame.width * screen.backingScaleFactor), h = Int(screen.frame.height * screen.backingScaleFactor)
-            let file = folder.appendingPathComponent("still-\(w)x\(h)-snow\(Int(snow * 100))-\(build).png")
+            let file = folder.appendingPathComponent("still-\(shared.kind.id)-\(w)x\(h)-snow\(Int(snow * 100))-\(build).png")
             if NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL == file.standardizedFileURL { continue }
             let aspect = Float(screen.frame.width / screen.frame.height)
             queue.async { [self] in
@@ -29,7 +29,7 @@ final class StillWallpaper {
                     if !FileManager.default.fileExists(atPath: file.path) {
                         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                         guard let (img, _) = Snapshot.image(shared: shared, width: w, height: h, seconds: 0,
-                                                            sim: .opening(snow: snow, aspect: aspect), frames: 1) else { return }
+                                                            sim: .opening(shared.kind, snow: snow, aspect: aspect), frames: 1) else { return }
                         try Snapshot.write(img, to: file)
                     }
                     try backUpSettings()
@@ -51,7 +51,7 @@ final class StillWallpaper {
         if FileManager.default.fileExists(atPath: Self.settings.path) { try FileManager.default.copyItem(at: Self.settings, to: copy) }
     }
 
-    /// Deletes the stills of earlier builds, except those a Space or display still shows.
+    /// Deletes the stills of earlier builds and other scenes, except those a Space or display still shows.
     func cleanUp() {
         let shown = NSScreen.screens.compactMap { NSWorkspace.shared.desktopImageURL(for: $0)?.lastPathComponent }
         queue.async { [self] in
@@ -61,7 +61,7 @@ final class StillWallpaper {
             let stills = files.filter { $0.hasPrefix("still-") && $0.hasSuffix(".png") }
             // If a still on screen is missing from the settings, they no longer say what is in use, so delete nothing.
             guard stills.filter(shown.contains).allSatisfy(inUse) else { return }
-            for name in stills where !name.hasSuffix("-\(build).png") && !inUse(name) {
+            for name in stills where !(name.hasPrefix("still-\(shared.kind.id)-") && name.hasSuffix("-\(build).png")) && !inUse(name) {
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
             }
         }

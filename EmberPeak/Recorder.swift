@@ -13,19 +13,19 @@ enum Recorder {
         let parts = value("--size")?.split(separator: "x").compactMap { Int($0) } ?? []
         let w = parts.count == 2 ? parts[0] : Int(wanted.width), h = parts.count == 2 ? parts[1] : Int(wanted.height)
         do {
-            try record(to: URL(fileURLWithPath: out), shaderURL: shaderURL, width: w, height: h,
+            try record(to: URL(fileURLWithPath: out), shaderURL: shaderURL, kind: .named(args), width: w, height: h,
                        seconds: Double(value("--seconds") ?? "24") ?? 24, fps: Int(value("--fps") ?? "120") ?? 120)
             return 0
         } catch { print("failed: \(error)"); return 1 }
     }
 
-    private static func record(to url: URL, shaderURL: URL, width w: Int, height h: Int, seconds: Double, fps: Int) throws {
-        let start = Date(), shared = try SharedResources(shaderURL: shaderURL), device = shared.device
+    private static func record(to url: URL, shaderURL: URL, kind: SceneKind, width w: Int, height h: Int, seconds: Double, fps: Int) throws {
+        let start = Date(), shared = try SharedResources(shaderURL: shaderURL, kind: kind), device = shared.device
         let aspect = Float(w) / Float(h), dt = 1 / Float(fps), fade = 2.5
         let frames = Int(seconds * Double(fps)), fadeFrames = Int(fade * Double(fps))
 
         func simulation(upTo t: Double) -> Simulation {
-            let s = Simulation()
+            let s = Simulation(kind)
             s.pinned = true
             for _ in 0..<Int((t * Double(fps)).rounded()) { s.step(dt, aspect: aspect) }
             return s

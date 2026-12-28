@@ -42,8 +42,8 @@ final class SharedResources {
         let key = Int((aspect * 100).rounded(.up))
         if let m = meshes[key] { return m }
         let a = Float(key) / 100
-        let m = (terrain: Culling.visible(vertices: terrainVB, stride: MemoryLayout<TerrainVertex>.stride, indices: terrainIB, count: terrainCount, aspect: a, heightField: true, device: device) as Mesh,
-                 prop: Culling.visible(vertices: propVB, stride: MemoryLayout<PropVertex>.stride, indices: propIB, count: propCount, aspect: a, heightField: false, device: device) as Mesh)
+        let m = (terrain: Culling.visible(kind, vertices: terrainVB, stride: MemoryLayout<TerrainVertex>.stride, indices: terrainIB, count: terrainCount, aspect: a, heightField: true, device: device) as Mesh,
+                 prop: Culling.visible(kind, vertices: propVB, stride: MemoryLayout<PropVertex>.stride, indices: propIB, count: propCount, aspect: a, heightField: false, device: device) as Mesh)
         meshes[key] = m
         return m
     }
@@ -51,17 +51,20 @@ final class SharedResources {
     // Half the size of rgba16Float, and still finer than the screen's 256 steps. The scene needs no alpha.
     static let hdr = MTLPixelFormat.rgb9e5Float, output = MTLPixelFormat.bgra8Unorm, samples = 4
 
-    init(shaderURL: URL) throws {
+    let kind: SceneKind
+
+    init(shaderURL: URL, kind: SceneKind) throws {
+        self.kind = kind
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             throw NSError(domain: "EmberPeak", code: 1, userInfo: [NSLocalizedDescriptionKey: "This Mac has no Metal GPU."])
         }
         self.device = device; self.queue = queue
-        let scene = SceneData()
+        let scene = SceneData(kind)
         func buffer<T>(_ a: [T]) -> MTLBuffer {
             a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)! }
         }
-        (terrainVB, terrainIB, terrainCount) = Culling.trimmed(scene.terrain, scene.terrainIndices, heightField: true, device: device)
-        (propVB, propIB, propCount) = Culling.trimmed(scene.props, scene.propIndices, heightField: false, device: device)
+        (terrainVB, terrainIB, terrainCount) = Culling.trimmed(kind, scene.terrain, scene.terrainIndices, heightField: true, device: device)
+        (propVB, propIB, propCount) = Culling.trimmed(kind, scene.props, scene.propIndices, heightField: false, device: device)
         occluderVB = buffer(scene.occluders); occluders = scene.occluders
         precondition(occluders.count <= 32, "fireShadows has one bit for each")
 
@@ -76,7 +79,10 @@ final class SharedResources {
         blit.generateMipmaps(for: noiseTex); blit.endEncoding(); cb.commit()
         noise = noiseTex
 
-        let lib = try device.makeLibrary(source: String(contentsOf: shaderURL, encoding: .utf8), options: nil)
+        // every scene is its own build of the shaders, so its colours cost nothing while drawing
+        let options = MTLCompileOptions()
+        options.preprocessorMacros = ["SCENE": NSNumber(value: kind.rawValue)]
+        let lib = try device.makeLibrary(source: String(contentsOf: shaderURL, encoding: .utf8), options: options)
         func pipe(_ v: String, _ f: String, format: MTLPixelFormat = SharedResources.hdr, scene: Bool = true, blend: Bool = false, add: Bool = false) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = lib.makeFunction(name: v); d.fragmentFunction = lib.makeFunction(name: f)
@@ -125,7 +131,7 @@ final class Renderer {
     private var frame = 0
     private let inFlight = DispatchSemaphore(value: 3)
 
-    init(shared: SharedResources, sim: Simulation = Simulation()) {
+    init(shared: SharedResources, sim: Simulation) {
         self.shared = shared
         self.sim = sim
         let len = MemoryLayout<Particle>.stride * (Simulation.maxFlakes + Simulation.maxEmbers) * 2     // twice, for the ending
@@ -164,7 +170,7 @@ final class Renderer {
         u.viewProj = cam.viewProj
         u.camPos = F4(cam.pos, sim.time)
         u.camRight = F4(cam.right, cam.tanX); u.camUp = F4(cam.up, cam.tanY); u.camFwd = F4(cam.fwd, Float(h))
-        u.sunDir = F4(SceneData.sunDir, 0)
+        u.sunDir = F4(shared.kind.sunDir, 0)
         u.firePos = F4(sim.firePos, sim.fireIntensity)
         u.wind = F4(sim.wind, sim.stoke)
         u.misc = F4(0, sim.ending?.blend ?? 0, sim.ending?.time ?? 0, 0)

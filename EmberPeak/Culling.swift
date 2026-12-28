@@ -6,8 +6,8 @@ import simd
 enum Culling {
     /// The camera at the limits of its movement. `slides` are the places it stands in; a narrow screen also shows the middle
     /// of the scene, when it starts or ends over the lock screen video.
-    private static func poses(aspect: Float, slides: Set<Float>) -> [Camera] {
-        let sim = Simulation()
+    private static func poses(_ kind: SceneKind, aspect: Float, slides: Set<Float>) -> [Camera] {
+        let sim = Simulation(kind)
         var out: [Camera] = []
         for slide in slides {
             sim.slide = slide
@@ -17,9 +17,9 @@ enum Culling {
     }
 
     /// The triangles a screen of this shape can show, as a list of indices.
-    static func visible(vertices: MTLBuffer, stride: Int, indices: MTLBuffer, count: Int, aspect: Float, heightField: Bool, device: MTLDevice) -> (MTLBuffer, Int) {
+    static func visible(_ kind: SceneKind, vertices: MTLBuffer, stride: Int, indices: MTLBuffer, count: Int, aspect: Float, heightField: Bool, device: MTLDevice) -> (MTLBuffer, Int) {
         let parts = kept(vertices: vertices.contents(), stride: stride, indices: indices.contents().bindMemory(to: UInt32.self, capacity: count), count: count,
-                         cams: poses(aspect: aspect, slides: [0, Simulation.slide(for: aspect)]), heightField: heightField)
+                         cams: poses(kind, aspect: aspect, slides: [0, Simulation.slide(for: aspect)]), heightField: heightField)
         let total = parts.reduce(0) { $0 + $1.count }, out = device.makeBuffer(length: max(total * 4, 4), options: .storageModeShared)!
         var at = 0
         for p in parts { memcpy(out.contents() + at, p.base, p.count * 4); at += p.count * 4 }
@@ -28,10 +28,10 @@ enum Culling {
 
     /// Drops what no screen can show, from 4.2 times as wide as it is tall to a rotated one of that kind, and stores
     /// corners that triangles share only once.
-    static func trimmed<V>(_ vertices: Pages<V>, _ indices: Pages<UInt32>, heightField: Bool, device: MTLDevice) -> (vertices: MTLBuffer, indices: MTLBuffer, count: Int) {
+    static func trimmed<V>(_ kind: SceneKind, _ vertices: Pages<V>, _ indices: Pages<UInt32>, heightField: Bool, device: MTLDevice) -> (vertices: MTLBuffer, indices: MTLBuffer, count: Int) {
         let size = MemoryLayout<V>.stride
         let parts = kept(vertices: vertices.base, stride: size, indices: indices.base, count: indices.count,
-                         cams: poses(aspect: widest, slides: [0, Simulation.slide(for: 0.25)]), heightField: heightField)
+                         cams: poses(kind, aspect: widest, slides: [0, Simulation.slide(for: 0.25)]), heightField: heightField)
         let total = parts.reduce(0) { $0 + $1.count }
         let vertexList = Pages<V>(capacity: min(total, vertices.count)), out = device.makeBuffer(length: max(total * 4, 4), options: .storageModeShared)!
         let idx = out.contents().bindMemory(to: UInt32.self, capacity: max(total, 1))

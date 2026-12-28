@@ -3,6 +3,80 @@ using namespace metal;
 
 // Colours are authored directly in display space, the way a painter would pick them.
 
+#ifndef SCENE
+#define SCENE 0      // SceneKind in Scenes.swift; the renderer sets it
+#endif
+
+#define BRUSHED (SCENE == 1 || SCENE == 3 || SCENE == 4)      // brush strokes in the snow near us; the cave has too little snow to show them
+
+// MARK: The colours of each scene
+
+#if SCENE == 0       // dusk
+constant float3 zenith = float3(0.115, 0.170, 0.400), upperSky = float3(0.255, 0.365, 0.660), lowerSky = float3(0.560, 0.620, 0.860), horizonC = float3(0.900, 0.760, 0.820);
+constant float3 sunGlow = float3(1.000, 0.800, 0.640), streakC = float3(0.80, 0.80, 0.96), cloudLit = float3(0.96, 0.90, 0.97), cloudWarm = float3(1.0, 0.86, 0.78);
+constant float3 cloudMid = float3(0.67, 0.70, 0.92), cloudDark = float3(0.53, 0.60, 0.86), exposeLo = float3(0.70, 0.74, 0.88), exposeHi = float3(1.02, 0.97, 0.97);
+constant float3 hazeC = float3(0.50, 0.60, 0.88), seaDark = float3(0.43, 0.52, 0.81), seaMid = float3(0.62, 0.69, 0.93), seaLit = float3(0.99, 0.87, 0.88);
+constant float3 snowLow = float3(0.92, 0.92, 1.0), snowHigh = float3(1.0, 0.885, 0.835), snowHalf = float3(0.60, 0.68, 0.93), snowShade = float3(0.41, 0.51, 0.82);
+constant float3 rockLow = float3(0.56, 0.56, 0.72), rockHigh = float3(0.71, 0.58, 0.62), rockHalf = float3(0.35, 0.40, 0.62), rockShade = float3(0.25, 0.31, 0.53);
+constant float3 ledgeUp = float3(0.60, 0.69, 0.95), ledgeSide = float3(0.38, 0.47, 0.78), ledgeSun = float3(0.10, 0.09, 0.05), shadeBase = float3(0.58, 0.60, 0.68);
+constant float3 shadeSnow = float3(0.76, 0.77, 0.84), paintMax = float3(0.985, 0.93, 0.93), rimC = float3(0.30, 0.36, 0.55), pineDark = float3(0.095, 0.17, 0.27);
+constant float3 pineMid = float3(0.17, 0.30, 0.38), pineTip = float3(0.24, 0.40, 0.46), stoneDark = float3(0.19, 0.22, 0.38), stoneLit = float3(0.36, 0.40, 0.60);
+constant float3 dirtDark = float3(0.22, 0.20, 0.31), dirtLit = float3(0.30, 0.27, 0.38), farDim = float3(0.80, 0.86, 0.98), farLit = float3(1.42, 1.30, 1.18);
+constant float glowK = 0.85, starsFrom = 0.86, streakK = 0.34, cloudHigh = 0.27, cloudK = 0.95, seaLevel = -150, fireK = 1.0;
+#elif SCENE == 1       // sunrise
+constant float3 zenith = float3(0.250, 0.330, 0.560), upperSky = float3(0.400, 0.470, 0.690), lowerSky = float3(0.860, 0.620, 0.610), horizonC = float3(1.000, 0.640, 0.420);
+constant float3 sunGlow = float3(1.000, 0.700, 0.360), streakC = float3(0.98, 0.66, 0.48), cloudLit = float3(1.0, 0.74, 0.56), cloudWarm = float3(1.0, 0.66, 0.40);
+constant float3 cloudMid = float3(0.60, 0.54, 0.70), cloudDark = float3(0.42, 0.46, 0.67), exposeLo = float3(0.80, 0.84, 0.95), exposeHi = float3(1.02, 0.98, 0.96);
+constant float3 hazeC = float3(0.46, 0.58, 0.82), seaDark = float3(0.46, 0.57, 0.82), seaMid = float3(0.52, 0.63, 0.86), seaLit = float3(0.86, 0.74, 0.80);
+constant float3 snowLow = float3(0.92, 0.84, 0.90), snowHigh = float3(1.0, 0.80, 0.66), snowHalf = float3(0.55, 0.67, 0.90), snowShade = float3(0.36, 0.48, 0.75);
+constant float3 rockLow = float3(0.56, 0.52, 0.66), rockHigh = float3(0.74, 0.55, 0.55), rockHalf = float3(0.33, 0.40, 0.60), rockShade = float3(0.22, 0.29, 0.49);
+constant float3 ledgeUp = float3(0.55, 0.66, 0.92), ledgeSide = float3(0.33, 0.44, 0.74), ledgeSun = float3(0.10, 0.07, 0.03), shadeBase = float3(0.52, 0.56, 0.66);
+constant float3 shadeSnow = float3(0.70, 0.74, 0.84), paintMax = float3(0.985, 0.93, 0.90), rimC = float3(0.55, 0.40, 0.36), pineDark = float3(0.08, 0.14, 0.24);
+constant float3 pineMid = float3(0.14, 0.24, 0.34), pineTip = float3(0.20, 0.33, 0.42), stoneDark = float3(0.17, 0.21, 0.36), stoneLit = float3(0.33, 0.38, 0.57);
+constant float3 dirtDark = float3(0.20, 0.19, 0.30), dirtLit = float3(0.28, 0.26, 0.37), farDim = float3(0.66, 0.76, 0.94), farLit = float3(1.35, 1.12, 1.0);
+constant float glowK = 0.62, starsFrom = 0.93, streakK = 0.0, cloudHigh = 0.10, cloudK = 0.70, seaLevel = -135, fireK = 1.0;
+constant float2 skySun = float2(-0.168, 0.050);     // where the sky is brightest: azimuth, elevation
+#elif SCENE == 2       // cave
+constant float3 zenith = float3(0.125, 0.150, 0.330), upperSky = float3(0.215, 0.240, 0.430), lowerSky = float3(0.560, 0.440, 0.460), horizonC = float3(0.960, 0.700, 0.420);
+constant float3 sunGlow = float3(1.000, 0.780, 0.420), streakC = float3(0.86, 0.40, 0.42), cloudLit = float3(1.0, 0.42, 0.38), cloudWarm = float3(1.0, 0.55, 0.34);
+constant float3 cloudMid = float3(0.70, 0.31, 0.40), cloudDark = float3(0.33, 0.24, 0.40), exposeLo = float3(0.80, 0.80, 0.92), exposeHi = float3(1.03, 0.98, 0.94);
+constant float3 hazeC = float3(0.55, 0.40, 0.56), seaDark = float3(0.43, 0.35, 0.63), seaMid = float3(0.70, 0.49, 0.67), seaLit = float3(1.0, 0.70, 0.58);
+constant float3 snowLow = float3(0.98, 0.62, 0.58), snowHigh = float3(1.0, 0.66, 0.52), snowHalf = float3(0.56, 0.52, 0.78), snowShade = float3(0.34, 0.36, 0.64);
+constant float3 rockLow = float3(0.83, 0.36, 0.30), rockHigh = float3(0.95, 0.40, 0.26), rockHalf = float3(0.46, 0.31, 0.50), rockShade = float3(0.23, 0.23, 0.45);
+constant float3 ledgeUp = float3(0.56, 0.58, 0.82), ledgeSide = float3(0.34, 0.36, 0.62), ledgeSun = float3(0.16, 0.07, 0.02), shadeBase = float3(0.60, 0.56, 0.64);
+constant float3 shadeSnow = float3(0.76, 0.72, 0.82), paintMax = float3(0.985, 0.92, 0.88), rimC = float3(0.50, 0.30, 0.32), pineDark = float3(0.10, 0.13, 0.20);
+constant float3 pineMid = float3(0.18, 0.24, 0.28), pineTip = float3(0.26, 0.33, 0.32), stoneDark = float3(0.12, 0.11, 0.19), stoneLit = float3(0.27, 0.23, 0.33);
+constant float3 dirtDark = float3(0.17, 0.14, 0.21), dirtLit = float3(0.30, 0.24, 0.30), farDim = float3(0.80, 0.76, 0.90), farLit = float3(1.42, 1.10, 0.95);
+constant float glowK = 0.95, starsFrom = 0.95, streakK = 0.30, cloudHigh = 0.44, cloudK = 0.95, seaLevel = -150, fireK = 1.0;
+constant float2 skySun = float2(0.80, 0.015);     // where the sky is brightest: azimuth, elevation
+#elif SCENE == 3       // starlight
+constant float3 zenith = float3(0.018, 0.055, 0.215), upperSky = float3(0.040, 0.120, 0.400), lowerSky = float3(0.420, 0.300, 0.560), horizonC = float3(0.980, 0.560, 0.340);
+constant float3 sunGlow = float3(1.000, 0.780, 0.330), streakC = float3(0.70, 0.45, 0.62), cloudLit = float3(0.93, 0.52, 0.40), cloudWarm = float3(1.0, 0.68, 0.30);
+constant float3 cloudMid = float3(0.45, 0.29, 0.42), cloudDark = float3(0.19, 0.17, 0.35), exposeLo = float3(0.82, 0.84, 0.94), exposeHi = float3(1.03, 0.98, 0.94);
+constant float3 hazeC = float3(0.36, 0.24, 0.42), seaDark = float3(0.30, 0.24, 0.44), seaMid = float3(0.44, 0.32, 0.50), seaLit = float3(0.86, 0.52, 0.44);
+constant float3 snowLow = float3(0.86, 0.50, 0.38), snowHigh = float3(0.90, 0.55, 0.40), snowHalf = float3(0.36, 0.26, 0.40), snowShade = float3(0.20, 0.17, 0.33);
+constant float3 rockLow = float3(0.62, 0.32, 0.26), rockHigh = float3(0.70, 0.38, 0.28), rockHalf = float3(0.26, 0.18, 0.31), rockShade = float3(0.14, 0.12, 0.25);
+constant float3 ledgeUp = float3(0.47, 0.56, 0.88), ledgeSide = float3(0.25, 0.33, 0.65), ledgeSun = float3(0.22, 0.13, 0.08), shadeBase = float3(0.46, 0.48, 0.62);
+constant float3 shadeSnow = float3(0.72, 0.72, 0.86), paintMax = float3(0.985, 0.93, 0.90), rimC = float3(0.42, 0.26, 0.32), pineDark = float3(0.045, 0.075, 0.16);
+constant float3 pineMid = float3(0.075, 0.12, 0.21), pineTip = float3(0.13, 0.18, 0.27), stoneDark = float3(0.13, 0.15, 0.30), stoneLit = float3(0.28, 0.31, 0.52);
+constant float3 dirtDark = float3(0.18, 0.16, 0.27), dirtLit = float3(0.25, 0.22, 0.33), farDim = float3(0.62, 0.62, 0.76), farLit = float3(1.30, 0.95, 0.80);
+constant float glowK = 1.0, starsFrom = 0.62, streakK = 0.12, cloudHigh = 0.33, cloudK = 0.96, seaLevel = -150, fireK = 1.0;
+constant float2 skySun = float2(-0.10, 0.005);     // where the sky is brightest: azimuth, elevation
+#elif SCENE == 4       // morning
+constant float3 zenith = float3(0.330, 0.590, 0.920), upperSky = float3(0.480, 0.720, 0.965), lowerSky = float3(0.740, 0.860, 0.990), horizonC = float3(0.955, 0.950, 0.990);
+constant float3 sunGlow = float3(1.000, 0.960, 0.900), streakC = float3(0.95, 0.97, 1.0), cloudLit = float3(1.0, 0.985, 0.99), cloudWarm = float3(1.0, 0.97, 0.95);
+constant float3 cloudMid = float3(0.87, 0.89, 0.985), cloudDark = float3(0.73, 0.79, 0.965), exposeLo = float3(1.0, 1.0, 1.0), exposeHi = float3(1.0, 1.0, 1.0);
+constant float3 hazeC = float3(0.62, 0.74, 0.97), seaDark = float3(0.66, 0.74, 0.97), seaMid = float3(0.82, 0.87, 0.99), seaLit = float3(0.99, 0.97, 0.98);
+constant float3 snowLow = float3(0.935, 0.915, 0.965), snowHigh = float3(0.985, 0.925, 0.895), snowHalf = float3(0.66, 0.73, 0.965), snowShade = float3(0.47, 0.55, 0.90);
+constant float3 rockLow = float3(0.72, 0.62, 0.76), rockHigh = float3(0.78, 0.64, 0.72), rockHalf = float3(0.50, 0.49, 0.78), rockShade = float3(0.36, 0.40, 0.73);
+constant float3 ledgeUp = float3(0.84, 0.88, 1.00), ledgeSide = float3(0.58, 0.67, 0.97), ledgeSun = float3(0.10, 0.07, 0.02), shadeBase = float3(0.86, 0.88, 0.96);
+constant float3 shadeSnow = float3(0.94, 0.95, 1.00), paintMax = float3(1.0, 0.985, 0.965), rimC = float3(0.30, 0.32, 0.45), pineDark = float3(0.10, 0.27, 0.44);
+constant float3 pineMid = float3(0.17, 0.42, 0.52), pineTip = float3(0.33, 0.58, 0.62), stoneDark = float3(0.32, 0.35, 0.60), stoneLit = float3(0.58, 0.57, 0.78);
+constant float3 dirtDark = float3(0.36, 0.32, 0.46), dirtLit = float3(0.46, 0.41, 0.54), farDim = float3(0.86, 0.92, 1.02), farLit = float3(1.45, 1.32, 1.22);
+constant float glowK = 0.30, starsFrom = 2.0, streakK = 0.55, cloudHigh = 0.25, cloudK = 0.95, seaLevel = -150, fireK = 0.8;
+constant float2 skySun = float2(0.95, 0.55);     // where the sky is brightest: azimuth, elevation
+#endif
+
 struct Uniforms {
     float4x4 viewProj;
     float4 camPos;    // w = time
@@ -55,27 +129,25 @@ static float billow(texture2d<float> t, float2 p, int oct) {
 
 // MARK: Sky
 
-// Dusk exposure for everything beyond the ledge: shadows sink, lit snow keeps its glow
+// Exposure for everything beyond the ledge: shadows sink, lit snow keeps its glow
 static float3 dusk(float3 c) {
     float l = smoothstep(0.45, 0.95, dot(c, float3(0.45, 0.45, 0.10)));
-    return c * mix(float3(0.70, 0.74, 0.88), float3(1.02, 0.97, 0.97), l);
+    return c * mix(exposeLo, exposeHi, l);
 }
-
-constant float3 zenith   = float3(0.115, 0.170, 0.400);
-constant float3 upperSky = float3(0.255, 0.365, 0.660);
-constant float3 lowerSky = float3(0.560, 0.620, 0.860);
-constant float3 horizonC = float3(0.900, 0.760, 0.820);
-constant float3 sunGlow  = float3(1.000, 0.800, 0.640);
 
 static float3 skyGradient(float3 d, float3 sun) {
     float e = d.y;
     float3 c = mix(horizonC, lowerSky, ss(-0.02, 0.13, e));
     c = mix(c, upperSky, ss(0.09, 0.26, e));
     c = mix(c, zenith, ss(0.20, 0.50, e));
-    // the afterglow sits low on the left
+    // the glow sits low, on the left at dusk
+#if SCENE == 0
     float2 h = normalize(d.xz), s = normalize(float2(sun.x, -0.75));
+#else
+    float2 h = normalize(d.xz), s = float2(sin(skySun.x), -cos(skySun.x));
+#endif
     float az = saturate(dot(h, s));
-    c = mix(c, sunGlow, pow(az, 5.0) * (1 - ss(-0.05, 0.24, e)) * 0.85);
+    c = mix(c, sunGlow, pow(az, 5.0) * (1 - ss(-0.05, 0.24, e)) * glowK);
     return c;
 }
 
@@ -87,14 +159,78 @@ vertex FSOut fullscreenVS(uint id [[vertex_id]]) {
     return o;
 }
 
+#if SCENE == 1
+// Thin wisps of cloud sweeping out from the sun, soft beams of light, and the sun itself
+static float3 sunburst(float3 col, float az, float el, float time, texture2d<float> nt) {
+    float2 q = float2(az - skySun.x, el - skySun.y);
+    float r = length(q), a = atan2(q.x, q.y);           // the seam points down, behind the mountains
+    float l = log(r + 0.12), bend = a + 0.35 * r, high = ss(0.05, 0.20, el);
+    // soft beams, close to the sun
+    float beam = 0.65 * fbm(nt, float2(a * 2.4 + 4.0, 1.5 + time * 0.004), 2) + 0.35 * fbm(nt, float2(a * 8.0 + 9.0, 7.0 - time * 0.005), 2);
+    col = mix(col, float3(1.0, 0.76, 0.58), ss(0.40, 0.66, beam) * exp(-r * 2.6) * ss(0.03, 0.16, r) * 0.45);
+    // a thin veil, and a few long wisps with dry, brushed edges
+    float veil = fbm(nt, float2(bend * 1.7 + 2.0, l * 1.5 - time * 0.003), 4);
+    float some = fbm(nt, float2(bend * 2.6 + 11.0, l * 1.9 - time * 0.004), 3) + 0.07 * ss(0.25, 0.70, q.x);
+    float line = fbm(nt, float2(bend * 7.5 + 5.0, l * 0.70 - time * 0.003), 3), dry = fbm(nt, float2(bend * 34.0, l * 5.0 - time * 0.006), 3) - 0.5;
+    col = mix(col, mix(cloudDark, cloudMid, 0.75), ss(0.46, 0.66, veil) * high * 0.40);
+    float wisp = (1 - ss(0.010, 0.050, abs(line - 0.5) + dry * 0.05)) * ss(0.50, 0.62, some + dry * 0.12);
+    col = mix(col, mix(cloudWarm, streakC, ss(0.15, 0.7, r)), wisp * high * ss(0.10, 0.28, r) * 0.85);
+    // glow, star and disc
+    col = min(col, 0.93);
+    col = mix(col, float3(0.98, 0.56, 0.50), 0.55 * exp(-r * r * 26.0));                // rose further out, orange close by
+    col = mix(col, float3(1.0, 0.68, 0.38), 0.85 * exp(-r * r * 170.0));
+    col += float3(0.26, 0.11, 0.03) * exp(-r * 32.0);
+    float star = 0.85 * exp(-abs(q.x) * 330.0 - abs(q.y) * 13.0) + 0.35 * exp(-abs(q.y) * 380.0 - abs(q.x) * 22.0);
+    float2 w = float2(q.x + q.y, q.x - q.y) * 0.707;
+    star += 0.25 * exp(-abs(w.x) * 400.0 - abs(w.y) * 26.0) + 0.45 * exp(-abs(w.y) * 400.0 - abs(w.x) * 13.0);
+    col += float3(1.0, 0.72, 0.36) * star * (0.95 + 0.05 * sin(time * 0.7));
+    return mix(col, float3(1.55, 1.36, 0.95), 1 - ss(0.013, 0.019, r));
+}
+#endif
+
+#if SCENE == 3
+static float3 starLayer(float2 at, float scale, float from, float big, float time) {
+    float2 sp = at * scale, id = floor(sp);
+    float r = hash1(id + scale);
+    if (r < from) return 0;
+    float2 c = 0.25 + 0.5 * float2(hash1(id + 7.1), hash1(id + 13.7)), q = fract(sp) - c;
+    float size = big * (0.35 + 0.65 * pow(hash1(id + 3.3), 5.0)), tw = 0.7 + 0.3 * sin(time * (0.6 + 1.8 * hash1(id + 1.7)) + r * 90);
+    return mix(float3(0.62, 0.80, 1.0), float3(1.0, 0.90, 0.82), hash1(id + 5.9)) * (1 - ss(size * 0.35, size, length(q))) * tw;
+}
+
+// The Milky Way, rising out of the afterglow
+static float3 milkyWay(float3 col, float az, float el, float time, texture2d<float> nt) {
+    float x = az - skySun.x - 0.10 - 0.22 * el + 0.05 * sin(el * 9.0), wide = 0.10 + 0.30 * el;
+    float2 p = float2(x * 9.0, el * 9.0);
+    float n = fbm(nt, p + 1.7, 5), m = fbm(nt, p * 1.9 + 8.3, 5), rift = fbm(nt, float2(x * 11.0 + 4.0, el * 7.0 + 2.0), 5);
+    float up = ss(0.10, 0.26, el), band = exp(-x * x / (wide * wide)) * up;
+    float cloud = band * ss(0.28, 0.58, n) + 0.35 * exp(-x * x / (wide * wide * 5.0)) * up * ss(0.40, 0.70, m);
+    float3 tint = mix(float3(0.66, 0.42, 0.78), float3(0.13, 0.42, 0.90), ss(0.18, 0.46, el));
+    col = mix(col, tint, saturate(cloud * 1.05) * 0.82);
+    col += float3(0.30, 0.52, 0.62) * band * ss(0.48, 0.76, n) * ss(0.40, 0.66, m) * 0.85;
+    float dark = exp(-pow((x + 0.03 * sin(el * 14.0)) / (wide * 0.52), 2.0)) * up * ss(0.46, 0.58, rift);
+    col = mix(col, float3(0.035, 0.055, 0.20), dark * 0.72);
+    float shown = ss(0.10, 0.30, el);
+    col += starLayer(float2(az, el), 210.0, 0.80 - 0.45 * band, 0.16, time) * 0.75 * shown;
+    col += starLayer(float2(az, el), 60.0, 0.86, 0.075, time) * 1.25 * shown;
+    return col;
+}
+#endif
+
 static float3 skyColor(float3 d, float time, constant Uniforms& u, texture2d<float> nt) {
     float3 col = skyGradient(d, u.sunDir.xyz);
     float az = atan2(d.x, -d.z), el = d.y;
+#if SCENE == 1
+    col = sunburst(col, az, el, time, nt);
+#elif SCENE == 3
+    col += float3(1.0, 0.50, 0.12) * exp(-length(float2(az - skySun.x, (el - skySun.y) * 1.7)) * 6.0) * 0.75;
+    col = milkyWay(col, az, el, time, nt);
+#endif
 
     // stars
     float2 sp = float2(az, el) * 85.0, id = floor(sp);
     float r = hash1(id);
-    if (r > 0.86) {
+    if (r > starsFrom) {
         float2 c = 0.25 + 0.5 * float2(hash1(id + 7.1), hash1(id + 13.7));
         float dist = length(fract(sp) - c), size = 0.025 + 0.055 * pow(hash1(id + 3.3), 6.0);
         float tw = 0.65 + 0.35 * sin(time * (0.8 + 2.0 * hash1(id + 1.7)) + r * 90);
@@ -103,25 +239,41 @@ static float3 skyColor(float3 d, float time, constant Uniforms& u, texture2d<flo
 
     // high thin streaks
     float ci = fbm(nt, float2(az * 5.0 + el * 6.0 + time * 0.004, el * 34.0), 4);
-    col = mix(col, float3(0.80, 0.80, 0.96), ss(0.55, 0.74, ci) * 0.34 * ss(0.10, 0.2, el) * (1 - ss(0.30, 0.44, el)));
+    col = mix(col, streakC, ss(0.55, 0.74, ci) * streakK * ss(0.10, 0.2, el) * (1 - ss(0.30, 0.44, el)));
 
     // cumulus banks, flat-shaded in three tones
     for (int layer = 0; layer < 2; layer++) {
         float k = float(layer);
         float2 p = float2(az * (6.5 + 2.5 * k) + time * (0.0035 + 0.003 * k) + k * 9.0, el * (13.0 + 4.0 * k) + k * 4.0);
+#if SCENE == 2
+        p = float2(p.x * 0.62 + p.y * 0.42, p.y * 1.25 - p.x * 0.10);           // combed out by the wind
+#endif
+#if SCENE == 0
         float2 toSun = float2(-0.22, 0.20);
+#else
+        float2 toSun = normalize(float2(skySun.x - az, (skySun.y - el) * 2.0 + 0.001)) * 0.30;
+#endif
         float b = billow(nt, p, 5), b2 = billow(nt, p + toSun, 4);
         float region = fbm(nt, float2(az * 2.1 + k * 11.0 + time * 0.002, 3.0 + k * 7.0), 2);
-        float top = mix(0.02, 0.27 - 0.09 * k, ss(0.36, 0.66, region));
+#if SCENE == 3
+        region += 0.55 * (abs(az - skySun.x) - 0.34);       // the banks part around the Milky Way
+#endif
+        float top = mix(0.02, cloudHigh - 0.09 * k, ss(0.36, 0.66, region));
         float dens = b * 0.50 + 0.04 + (top - el) * 6.5;
         float a = ss(0.20, 0.27, dens) * ss(-0.10, 0.03, el);
+#if SCENE == 1
+        a *= ss(0.05, 0.20, length(float2(az, el) - skySun));       // none in front of the sun
+#endif
         float light = (b - b2) * 1.05 + 0.40 + (el - top) * 2.6 + (region - 0.5) * 0.5;
-        float3 lit = mix(float3(0.96, 0.90, 0.97), float3(1.0, 0.86, 0.78), saturate(0.5 - az));
-        float3 mid = float3(0.67, 0.70, 0.92), dark = float3(0.53, 0.60, 0.86);
-        float3 c = mix(dark, mid, ss(0.20, 0.27, light));
+#if SCENE == 0
+        float3 lit = mix(cloudLit, cloudWarm, saturate(0.5 - az));
+#else
+        float3 lit = mix(cloudLit, cloudWarm, exp(-abs(az - skySun.x) * 1.6));
+#endif
+        float3 c = mix(cloudDark, cloudMid, ss(0.20, 0.27, light));
         c = mix(c, lit, ss(0.43, 0.52, light));
         c = mix(c, skyGradient(d, u.sunDir.xyz), 0.25 + 0.55 * (1 - ss(0.0, 0.16, el)));
-        col = mix(col, c, a * (0.95 - 0.15 * k));
+        col = mix(col, c, a * (cloudK - 0.15 * k));
     }
     return col;
 }
@@ -172,12 +324,13 @@ static float3 applyAir(float3 col, float3 P, constant Uniforms& u, texture2d<flo
     float3 dir = v / dist;
 
     float3 hz = skyGradient(normalize(float3(dir.x, 0.035, dir.z)), u.sunDir.xyz);
-    float3 haze = mix(float3(0.50, 0.60, 0.88), hz, ss(2500, 9000, dist) * 0.75);
+    float3 haze = mix(hazeC, hz, ss(2500, 9000, dist) * 0.75);
     float thin = 1 - 0.45 * ss(-100, 700, P.y);
     col = mix(col, haze, (1 - exp(-max(dist - 40, 0.0) / 6200.0)) * thin);
 
+#if SCENE < 3
     // The cloud tops are a height field; marching it gives real overlapping puffs instead of a flat sheet.
-    const float sea = -150, amp = 95;
+    const float sea = seaLevel, amp = 95;
     if (dir.y < -0.004 && P.y < sea + amp) {
         float t0 = (sea + amp - cam.y) / dir.y, t1 = min(dist, (sea - amp - cam.y) / dir.y);
         const int steps = 36;
@@ -201,12 +354,13 @@ static float3 applyAir(float3 col, float3 P, constant Uniforms& u, texture2d<flo
             float hs = cloudTop(nt, q.xz + float2(-0.92, 0.38) * 75, time, sea, amp, 4, lod);
             float calm = exp(-hit / 1700.0), w = 0.05 + 0.16 * (1 - calm);
             float light = mix(0.50, 0.42 + (h - hs) / 88.0 + (h - sea) / 280.0, 0.25 + 0.75 * calm);
-            float3 c = mix(float3(0.43, 0.52, 0.81), float3(0.62, 0.69, 0.93), ss(0.28 - w, 0.28 + w, light));
-            c = mix(c, float3(0.99, 0.87, 0.88), ss(0.60 - w, 0.60 + w, light));
+            float3 c = mix(seaDark, seaMid, ss(0.28 - w, 0.28 + w, light));
+            c = mix(c, seaLit, ss(0.60 - w, 0.60 + w, light));
             c = mix(c, hz, ss(1500, 9000, hit) * 0.75);
             col = mix(col, c, ss(0, 60 + dist * 0.035, dist - hit));    // soft where it meets the slopes
         }
     }
+#endif
     return col;
 }
 
@@ -233,22 +387,50 @@ fragment float4 terrainFS(TOut in [[stage_in]], constant Uniforms& u [[buffer(0)
     float snow = ss(0.50, 0.56, N.y + strokes * 0.55 + blot * 0.35 + (in.curv - 0.5) * 0.35 - 0.02);
     float ndl = dot(N, u.sunDir.xyz) + strokes * 0.16 + (in.curv - 0.5) * 0.4;
     float lit = ss(0.24, 0.30, ndl) * ss(0.30, 0.55, in.vis);
+#if SCENE == 4
+    lit *= 1 - 0.92 * ss(0.49, 0.53, fbm(nt, P.xz / float2(620, 900) + 2.0, 4)) * farK;      // the shadows of clouds
+#endif
     float half_ = ss(0.02, 0.08, ndl + (in.curv - 0.5) * 0.3);
 
     float glow = ss(-100, 650, P.y);        // alpenglow warms the summits
-    float3 snowLit = mix(float3(0.92, 0.92, 1.0), float3(1.0, 0.885, 0.835), glow);
-    float3 snowMid = float3(0.60, 0.68, 0.93), snowDark = float3(0.41, 0.51, 0.82);
-    float3 rockLit = mix(float3(0.56, 0.56, 0.72), float3(0.71, 0.58, 0.62), glow);
-    float3 rockMid = float3(0.35, 0.40, 0.62), rockDark = float3(0.25, 0.31, 0.53);
-    float3 s = mix(mix(snowDark, snowMid, half_), snowLit, lit);
-    float3 r = mix(mix(rockDark, rockMid, half_), rockLit, lit);
+    float3 snowLit = mix(snowLow, snowHigh, glow);
+    float3 rockLit = mix(rockLow, rockHigh, glow);
+    float3 s = mix(mix(snowShade, snowHalf, half_), snowLit, lit);
+    float3 r = mix(mix(rockShade, rockHalf, half_), rockLit, lit);
     r *= 1 + strokes * 0.35;
     float3 col = mix(r, s, snow);
     if (farK < 1) col = mix(col * float3(0.80, 0.84, 0.92), col, farK);
+#if SCENE == 4
+    // beyond the planted trees the woods go on, painted on the lower slopes as specks that thin out on the way up
+    float up = ss(-200, 10, P.y);
+    if (dist > 850 && up < 1) {
+        float stand = fbm(nt, P.xz / float2(560, 300) + 7.0, 3), speck = fbm(nt, float2(P.x / 6.0, P.z / 11 + P.y / 8), 2);
+        float wood = ss(0.02, 0.10, stand - 0.47 - 0.16 * up) * ss(850, 1150, dist) * (1 - ss(0.6, 1.0, up));
+        float tree = ss(0.60 - 0.26 * wood, 0.68 - 0.26 * wood, speck) * ss(0.0, 0.25, wood);       // single trees at the edges, closed further in
+        col = mix(col, mix(float3(0.24, 0.44, 0.55), float3(0.36, 0.56, 0.68), lit), max(tree * 0.78, wood * 0.34));
+    }
+#endif
+#if SCENE == 4
+    float deep = length(in.n) - 2, soft = max(fwidth(deep), 0.002);
+    if (deep > -soft) {        // the river: ice along its banks, then cold water with bright ripples
+        float ripple = fbm(nt, float2(P.x / 120, P.z / 40), 4) - 0.5;
+        float3 water = mix(float3(0.36, 0.60, 0.79), float3(0.22, 0.44, 0.66), ss(0.03, 0.18, deep + ripple * 0.2));
+        water = mix(water, float3(0.66, 0.83, 0.96), ss(0.06, 0.11, ripple) * 0.75);
+        water = mix(float3(0.80, 0.89, 0.985), water, ss(0.035, 0.050, deep + ripple * 0.10));
+        col = mix(col, water * mix(0.88, 1.0, lit), ss(-soft, soft, deep));
+    }
+#endif
     return float4(dusk(applyAir(col, P, u, nt)), 1);
 }
 
 // MARK: Ledge and props
+
+// How far the camp reaches. Beyond it things are seen through air, and only then does the forest begin.
+#if SCENE == 0
+constant float campEnd = 40;
+#else
+constant float campEnd = 62;
+#endif
 
 struct PV { float4 p; float4 n; float4 c; };
 struct POut { float4 pos [[position]]; float3 wp; float3 n; float ao; float4 c; float mat [[flat]]; };
@@ -301,6 +483,37 @@ static float logGlow(texture2d<float> nt, float4 c, float t) { return ss(0.50, 0
 static float coalGlow(texture2d<float> nt, float2 xz, float t) { return ss(0.36, 0.60, fbm(nt, xz * 16.0 + float2(t * 0.11, -t * 0.07), 3)); }
 static float glitter(float h, float3 V, float t) { return ss(0.90, 1.0, sin(h * 400 + t * 1.3 + dot(V.xz, float2(60, 47)))); }
 
+#if BRUSHED
+/// Separate brush strokes lying over each other. Each has its own place, angle, length, width and shade, a clean start and
+/// a dry end. x = the shade of the stroke on top (-0.5...0.5), y = the grain its bristles left.
+static float2 brushStrokes(float2 q, float grid, float seed, float2 fire, texture2d<float> nt) {
+    float2 home = floor(q / grid), sum = 0; float all = 1e-4;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        float2 id = home + float2(i, j);
+        float a = hash1(id + seed), b = hash1(id + seed + 17.3);
+        float2 mid = (id + 0.5 + 0.7 * (float2(a, b) - 0.5)) * grid, d = q - mid;
+        float reach = grid * mix(0.50, 0.98, b);
+        if (dot(d, d) > 1.1025 * reach * reach + 0.22 * grid * grid) continue;      // too far away at any angle or width
+        float c = hash1(id + seed + 41.9), e = hash1(id + seed + 73.1);
+        // along the slope, swinging a little from place to place, and away from the fire close to it
+        float2 off = mid - fire;
+        float turn = 0.36 + 0.34 * sin(mid.x * 0.43 + mid.y * 0.29) + 0.22 * sin(mid.y * 0.71 - mid.x * 0.17 + 2.0) + (c - 0.5) * 0.9;
+        float2 dir = float2(cos(turn), sin(turn)), out = off / max(length(off), 0.05);
+        dir = normalize(mix(dir, dot(dir, out) < 0 ? -out : out, exp(-dot(off, off) / 9.0) * 0.9));
+        if (e > 0.5) dir = -dir;                                    // pulled from either side
+        float x = dot(d, dir) / reach, y = (dot(d, float2(-dir.y, dir.x)) + 0.10 * grid * (e - 0.5) * x * x) / (grid * mix(0.13, 0.36, c * c));
+        if (abs(x) > 1.05 || abs(y) > 1.3) continue;
+        float hair = nt.sample(rep, float2(x * 0.7 + a * 31.0, y * 3.4 + b * 27.0) / 32.0, level(0)).x - 0.5;
+        float fine = nt.sample(rep, float2(x * 1.6 + c * 29.0, y * 9.0 + a * 23.0) / 32.0, level(0)).z - 0.5;
+        float ink = ss(0.0, 0.22, 1 - abs(y) + hair * 0.45) * ss(0.0, 0.10, 1 - abs(x) + hair * (x > 0 ? 1.1 : 0.25));
+        ink *= 1 - ss(0.15, 1.0, x) * ss(-0.10, 0.16, fine + hair * 0.5) * 0.9;      // the paint runs out
+        float w = ink * exp(13.0 * e);                              // the stroke laid last covers the others
+        sum += w * float2(a - 0.5, fine + hair * 0.6); all += w;
+    }
+    return sum / all;
+}
+#endif
+
 fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]], const device float4* occ [[buffer(2)]], constant uint* sectors [[buffer(3)]],
                        texture2d<float> nt [[texture(0)]]) {
     float3 P = in.wp, N = normalize(in.n), V = normalize(u.camPos.xyz - P);
@@ -309,7 +522,6 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
     float n2 = fbm(nt, float2(P.x + P.z, P.y * 0.6) * 7.0, 3) - 0.5;
     Clock k = clockOf(u);
 
-    const float3 snowUp = float3(0.60, 0.69, 0.95), snowSide = float3(0.38, 0.47, 0.78);
     float3 alb = 1, base; float snow = 0, soft = 0.25, glowing = 0, ao = in.ao, camD = length(P - u.camPos.xyz);
     float upN = N.y + n1 * 0.10;
 
@@ -317,11 +529,17 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         float melt = 1 - ss(0.72, 0.86, in.c.x + n1 * 0.75);
         float cliff = 1 - ss(0.42, 0.52, N.y + n2 * 0.3);
         snow = (1 - melt) * (1 - cliff); soft = 0.30;
-        float3 dirt = mix(float3(0.22, 0.20, 0.31), float3(0.30, 0.27, 0.38), ss(0.48, 0.54, n2 + 0.5));
+#if SCENE == 2
+        snow *= ss(0.50, 0.54, fbm(nt, P.xz * float2(0.34, 0.62) + 4.0, 5) - 0.10 * ss(1.5, 6.0, P.z));      // bare rock with snow in the hollows
+#endif
+        float3 dirt = mix(dirtDark, dirtLit, ss(0.48, 0.54, n2 + 0.5));
+#if SCENE == 2
+        dirt = mix(dirtDark, dirtLit, ss(0.47, 0.51, fbm(nt, P.xz * float2(0.9, 1.9), 4)) * 0.8);
+#endif
         base = mix(dirt, float3(0.27, 0.31, 0.50) * (1 + n2 * 0.6), cliff);
     } else if (m == 1) {                            // boulders
         float up = N.y * 0.5 + 0.5;
-        base = mix(float3(0.19, 0.22, 0.38), float3(0.36, 0.40, 0.60), ss(0.35, 0.75, up + n2 * 0.25));
+        base = mix(stoneDark, stoneLit, ss(0.35, 0.75, up + n2 * 0.25));
         base *= 0.92 + 0.16 * in.c.x + n2 * 0.25;
         snow = in.c.y * ss(0.44, 0.49, N.y + n1 * 0.7 + in.c.z * 0.18);
     } else if (m == 2) {                            // bark
@@ -341,14 +559,24 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
     } else if (m == 4) {                            // pine
         float2 around = normalize(N.xz + 1e-5);
         ao = 0.45 + 0.55 * in.c.x;
+#if SCENE != 0
+        bool below = dot(N, V) < -0.05 && camD <= campEnd;          // we look at the underside, where no snow lies
+#endif
         if (dot(N, V) < 0) N = normalize(N + V * 1.2);
         float hem = in.c.x + n1 * 0.5;
-        base = mix(float3(0.095, 0.17, 0.27), float3(0.17, 0.30, 0.38), ss(0.30, 0.42, hem));
-        base = mix(base, float3(0.24, 0.40, 0.46), ss(0.72, 0.84, hem + n2 * 0.4));
+        base = mix(pineDark, pineMid, ss(0.30, 0.42, hem));
+        base = mix(base, pineTip, ss(0.72, 0.84, hem + n2 * 0.4));
         base *= 0.9 + 0.2 * fract(in.c.z * 7.13);
+#if SCENE != 0
+        base *= mix(float3(0.80, 0.96, 1.12), float3(1.26, 1.08, 0.86), fract(in.c.z * 3.71));     // some bluer, some more olive
+#endif
         soft = 0.45;
-        if (camD > 40) {
+        if (camD > campEnd) {
             snow = (1 - ss(0.70, 0.76, hem + n2 * 0.9)) * 0.95;
+#if SCENE == 4
+            snow = (1 - ss(0.46, 0.60, hem + n2 * 1.1 + n1 * 0.6)) * 0.80;      // less of it, or a whole wood turns into stripes
+            base *= float3(0.92, 0.80, 0.74);
+#endif
         } else {
             // snow lies on each branch: as much as it carries, lit on top, darker at the lip, with a shadow below
             float out = (in.c.x - in.c.y) / max(1 - in.c.y, 0.05);          // 0 where the branch appears, 1 at its tip
@@ -360,25 +588,89 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
             upN = 0.40 + 0.52 * ss(0.03, 0.42, depth + (middle - 0.5) * 0.16 + n1 * 0.22);
             base *= 1 - 0.45 * ss(-0.22, 0.0, depth);
         }
+#if SCENE != 0
+        if (below || in.ao < -1.5) { snow = 0; base *= 0.62; }
+#endif
+#if SCENE == 2
+    } else if (m == 7) {                            // tent
+        float fold = fbm(nt, float2(in.c.z * 7.0 + in.c.x * 1.5, in.c.y * 3.0), 3) - 0.5, side = dot(N.xz, normalize(u.sunDir.xz));
+        base = mix(float3(0.33, 0.29, 0.36), float3(0.58, 0.50, 0.48), ss(0.05, 0.20, side + fold * 0.5));
+        base = mix(base, float3(0.86, 0.66, 0.54), ss(0.55, 0.70, side + fold * 0.5));
+        base *= 1 - 0.28 * ss(0.955, 0.985, in.c.x) - 0.25 * (1 - ss(0.0, 0.05, in.c.y));
+        base *= 1.35; soft = 0.35;
+    } else if (m == 9) {                            // the mouth of the cave: brush strokes along the arch
+        float a = fbm(nt, float2(in.c.y * 46.0, in.c.x * 15.0 + in.c.y * 9.0), 4), b = fbm(nt, float2(in.c.y * 120.0 + 5.0, in.c.x * 34.0 - in.c.y * 20.0), 3);
+        float tone = a * 0.75 + b * 0.35 + (N.z - 0.45) * 0.22 + N.y * 0.10;
+        base = mix(float3(0.050, 0.040, 0.075), float3(0.105, 0.095, 0.165), ss(0.50, 0.54, tone));
+        base = mix(base, float3(0.170, 0.170, 0.270), ss(0.62, 0.66, tone));
+        base = mix(base, float3(0.36, 0.22, 0.26), (1 - ss(0.0, 0.004, in.c.x)) * 0.6);       // the light outside catches the edge
+        base *= 1.5; soft = 0.35;
+#endif
+#if SCENE == 2 || SCENE == 3
+    } else if (m == 6) {                            // bulbs and lit windows
+        return float4(in.c.rgb, 1);
+    } else if (m == 8) {                            // cabin boards, and the snow on its roof
+        float line = fract(in.c.y * 5.6), grain = fbm(nt, float2(in.c.z * 1.6, in.c.y * 13.0), 3);
+        base = mix(float3(0.23, 0.13, 0.17), float3(0.36, 0.20, 0.20), ss(0.46, 0.54, grain));
+        base *= 1 - 0.5 * (1 - ss(0.04, 0.12, min(line, 1 - line)));
+        base *= in.c.x < 0 ? 0.80 : 1.45; snow = max(in.c.x, 0.0);
+#endif
     } else {                                        // coals
         base = float3(0.10, 0.06, 0.08); glowing = coalGlow(nt, P.xz, k.now);
         if (k.blend > 0) glowing = mix(glowing, coalGlow(nt, P.xz, k.end), k.blend);
     }
 
-    float3 snowCol = mix(snowSide, snowUp, ss(0.80, 0.93, upN) * 0.65 + ss(0.45, 0.70, upN) * 0.35);
-    snowCol += float3(0.10, 0.09, 0.05) * ss(0.12, 0.24, N.x * u.sunDir.x + N.z * u.sunDir.z + n1 * 0.06);
+#if SCENE == 2
+    if (m != 9) snow *= 1 - ss(2.0, 6.0, P.z + n1 * 5);         // none gets this far into the cave
+#endif
+    float2 brush = 0;                               // the shade and the grain of the strokes; faint, or they look like stains
+#if BRUSHED
+    if (m == 0 && camD < 30 && snow > 0.01) {
+        float2 q = P.xz + float2(0, P.y * 0.5), fire = float2(-1.45, -0.55);      // SceneData.fire: u.firePos flickers, and the strokes would twitch with it
+        float2 large = brushStrokes(q, 1.05, 3.0, fire, nt), small = camD < 18 ? brushStrokes(q + 0.7, 0.46, 57.0, fire + 0.7, nt) * (1 - ss(12, 18, camD)) : 0;
+        brush = float2(large.x * 0.62 + small.x * 0.48, large.y * 0.58 + small.y * 0.42) * (1 - ss(16, 30, camD));
+    }
+#endif
+    float3 snowCol = mix(ledgeSide, ledgeUp, ss(0.80, 0.93, upN) * 0.65 + ss(0.45, 0.70, upN) * 0.35);
+#if BRUSHED
+    snowCol *= 1 + brush.x * 0.15 + brush.y * 0.07;
+#endif
+    snowCol += ledgeSun * ss(0.12, 0.24, N.x * u.sunDir.x + N.z * u.sunDir.z + n1 * 0.06);
     float3 amb = mix(base, snowCol, snow);
     alb = mix(base * 1.9 + 0.08, float3(0.90, 1.08, 1.45), snow);
     amb *= mix(float3(0.50, 0.55, 0.78), float3(1), ao);
 
-    if (camD < 40) {
-        amb *= mix(float3(0.58, 0.60, 0.68), float3(0.76, 0.77, 0.84), snow);            // the ledge is in evening shade, so the fire owns it
-        float3 fl = firelight(P, N, soft, u, occ, sectors, n1 * 0.05) * mix(0.55, 1.0, ao);
+    if (camD < campEnd) {
+        amb *= mix(shadeBase, shadeSnow, snow);            // the ledge is in evening shade, so the fire owns it
+#if SCENE == 2
+        if (m != 9) amb *= mix(float3(1), float3(0.36, 0.34, 0.44), ss(1.0, 8.5, P.z + n1 * 3));     // darker towards us
+#endif
+        float3 fl = firelight(P, N, soft, u, occ, sectors, n1 * 0.05 + brush.x * 0.030 + brush.y * 0.012) * mix(0.55, 1.0, ao);
+        fl *= fireK;
+#if SCENE == 2
+        if (m == 0 || m == 9) {           // the lantern, in the same hard rings as the fire
+            float v = in.c.z + n1 * 0.05;
+            fl += float3(0.10, 0.045, 0.020) * ss(0.06, 0.08, v) + float3(0.17, 0.085, 0.030) * ss(0.17, 0.20, v) + float3(0.24, 0.14, 0.05) * ss(0.40, 0.45, v) + float3(0.14, 0.07, 0.025) * saturate(v);
+        }
+#endif
         amb = amb * (1 - saturate(fl.r * mix(float3(0.2, 0.45, 0.85), float3(0.12, 0.28, 0.62), snow))) + alb * fl * 1.05;
-        amb = min(amb, float3(0.985, 0.93, 0.93));   // painted surfaces never glow; only flame does
+        amb = min(amb, paintMax);   // painted surfaces never glow; only flame does
+#if SCENE == 1 || SCENE == 4
+        float sunlit = saturate(in.c.y + (brush.x * 1.36 + brush.y * 0.64) * in.c.y * (1 - in.c.y));      // on the ground; the strokes roughen the edges of the shadows
+#endif
+#if SCENE == 1
+        // the first light, between the shadows that reach towards us
+        if (m == 0) amb = mix(amb, min(amb * float3(1.42, 1.12, 0.94) + float3(0.10, 0.03, 0.0), paintMax), sunlit * snow * ss(0.02, 0.09, dot(N, u.sunDir.xyz) + n1 * 0.05) * 0.85);
+#endif
+#if SCENE == 4
+        // sunlight between the long shadows of the trees
+        float sunny = m == 0 ? sunlit * ss(0.10, 0.22, dot(N, u.sunDir.xyz) + n1 * 0.10) : ss(0.10, 0.20, dot(N, u.sunDir.xyz) + n1 * 0.3);
+        if (m == 0) amb *= mix(float3(0.68, 0.76, 0.94), float3(0.97), sunny);
+        amb = mix(amb, min(amb * float3(1.20, 1.09, 0.96) + float3(0.03, 0.01, 0.0), float3(0.985, 0.945, 0.905)), sunny * (m == 4 ? 0.6 : 1.0));
+#endif
         // cool rim against the bright valley
         float rim = pow(1 - saturate(dot(N, V)), 3.0) * saturate(-N.z * 0.7 + 0.5);
-        amb += float3(0.30, 0.36, 0.55) * ss(0.30, 0.42, rim) * (m == 0 ? 0.0 : m == 4 ? 0.55 - 0.35 * snow : 0.55);
+        amb += rimC * ss(0.30, 0.42, rim) * (m == 0 || m == 9 ? 0.0 : m == 4 ? 0.55 - 0.35 * snow : 0.55);
         // snow glitter
         if (snow > 0.5) {
             float2 g = P.xz * 42.0, gi = floor(g);
@@ -388,11 +680,11 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         }
     } else {
         float lit = ss(0.18, 0.30, dot(N, u.sunDir.xyz));
-        amb *= mix(float3(0.80, 0.86, 0.98), float3(1.42, 1.30, 1.18), lit);
+        amb *= mix(farDim, farLit, lit);
     }
     float heat = 0.75 + 0.25 * u.firePos.w + 0.5 * u.wind.w;
     amb = mix(amb, mix(float3(1.0, 0.24, 0.08), float3(1.5, 0.85, 0.32), glowing) * heat, glowing);
-    return float4(camD > 40 ? dusk(applyAir(amb, P, u, nt)) : amb, 1);
+    return float4(camD > campEnd ? dusk(applyAir(amb, P, u, nt)) : amb, 1);
 }
 
 // MARK: Flame

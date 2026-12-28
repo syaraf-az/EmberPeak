@@ -16,6 +16,7 @@ struct PropVertex { var p: F4; var n: F4; var c: F4 }
 enum Mat {
     static let ledge: Float = 0, rock: Float = 1, bark: Float = 2, woodEnd: Float = 3
     static let pine: Float = 4, coal: Float = 5
+    static let glow: Float = 6, cloth: Float = 7, plank: Float = 8, cave: Float = 9
 }
 
 // MARK: Noise
@@ -93,17 +94,41 @@ struct RNG: RandomNumberGenerator {
 // MARK: Scene
 
 final class SceneData {
-    static let sunDir = simd_normalize(F3(-0.80, 0.40, 0.30))
     static let fire = F3(-1.45, 0, -0.55)
 
     private static let terrainCols = 2000, terrainRows = 560
     let terrain = Pages<TerrainVertex>(capacity: terrainCols * terrainRows)
     let terrainIndices = Pages<UInt32>(capacity: terrainCols * terrainRows * 6)
-    let props = Pages<PropVertex>(capacity: 1 << 22), propIndices = Pages<UInt32>(capacity: 1 << 23)
+    let props = Pages<PropVertex>(capacity: 1 << 24), propIndices = Pages<UInt32>(capacity: 1 << 25)
     /// Spheres that block firelight, so stones throw long flickering shadows.
     var occluders: [F4] = []
+    /// Things too far from the fire for that. They only darken the snow at their feet.
+    var contacts: [F4] = []
+    /// A lantern that lights what is around it, in the cave.
+    var lamp: F3?
+    func lampLight(_ p: F3, _ n: F3) -> Float {
+        guard let lamp else { return 0 }
+        let to = lamp - p, d = simd_length(to)
+        return max(simd_dot(to / d, n) * 0.7 + 0.3, 0) / (1 + d * d * 0.55)
+    }
+    /// Trees that throw a shadow in the sun.
+    var shades: [Shade] = []
 
-    init() {
+    /// Set while filling the sides that only wide screens show.
+    var beside = false
+
+    func stands(_ o: F4) {
+        let far = simd_length(F2(o.x, o.z) - F2(Self.fire.x, Self.fire.z)) > 8 + o.w
+        // the renderer takes at most 32 that block the firelight, and what fills the sides is out of its reach
+        if beside || (far && kind != .dusk) { contacts.append(o) } else { occluders.append(o) }
+    }
+
+    let kind: SceneKind
+    private let peaks: [Peak]
+
+    init(_ kind: SceneKind) {
+        self.kind = kind
+        peaks = kind.peaks
         placeProps()
         buildLedge()
         buildTerrain()
@@ -112,28 +137,18 @@ final class SceneData {
 
     // MARK: Distant terrain
 
-    private struct Peak { var x, z, h, r: Float; var round = false }
-    private static let base: Float = -430
-    private static let peaks: [Peak] = [
-        Peak(x: 700, z: -3400, h: 1180, r: 880),            // the hero peak
-        Peak(x: 1330, z: -3750, h: 830, r: 640),
-        Peak(x: 160, z: -3800, h: 740, r: 560),
-        Peak(x: -2350, z: -5200, h: 1040, r: 900),
-        Peak(x: -1500, z: -5900, h: 860, r: 800),
-        Peak(x: -700, z: -8600, h: 1230, r: 1200),
-        Peak(x: 2900, z: -6900, h: 1120, r: 1000),
-        Peak(x: 4400, z: -6000, h: 1120, r: 900),
-        Peak(x: -5200, z: -7800, h: 1400, r: 1250),
-        Peak(x: 6900, z: -4800, h: 1150, r: 1000),
-        Peak(x: -6500, z: -4300, h: 1050, r: 950),
-        // wooded spurs close to the ledge
-        Peak(x: -88, z: -150, h: 442, r: 92, round: true),
-        Peak(x: 122, z: -250, h: 402, r: 135, round: true),
-        Peak(x: 190, z: -680, h: 352, r: 230, round: true),
-        Peak(x: -330, z: -900, h: 345, r: 260, round: true),
-    ]
+    /// The river that winds down from the mountains and leaves behind the woods, for the scene that has one. `shore` is how
+    /// many metres it is to the water, below 0 on it, and `level` the height of the water nearby.
+    private func water(_ x: Float, _ z: Float) -> (shore: Float, level: Float)? {
+        guard kind == .morning, z < -900, z > -4300, abs(x) < 1800 else { return nil }
+        let up = -z - 2250          // above and below the foot of the mountains
+        func course(_ up: Float) -> Float { 420 + (up > 0 ? 210 * sin(up / 270) - up * 0.10 : 270 * sin(up / 350)) + 14 * noise(up / 120, 3.5) }
+        let slant = (course(up + 10) - course(up - 10)) / 20
+        let shore = abs(x - course(up)) / (1 + slant * slant).squareRoot() - (up > 0 ? 34 - up * 0.008 : 34 - up * 0.006)
+        return (shore + max(z + 1120, 0) * 2.5, -172 + max(up - 270, 0) * 0.13 + min(up - 270, 0) * 0.015)
+    }
 
-    static func height(_ x: Float, _ z: Float) -> Float {
+    func height(_ x: Float, _ z: Float) -> Float {
         let wx = x + 150 * noise(x / 620, z / 620) + 40 * noise(x / 170, z / 170, seed: 3)
         let wz = z + 150 * noise(x / 620, z / 620, seed: 1) + 40 * noise(x / 170, z / 170, seed: 4)
         let far = smooth(700, 1900, (x * x + z * z).squareRoot())
@@ -144,12 +159,27 @@ final class SceneData {
             let e = p.h * (p.round ? exp(-d * d) : exp(-d))
             sum += e * e * e
         }
-        let env = cbrt(sum)
-        var h = base + env
-        h += (ridged(x / 980 + 11.3, z / 980 + 4.1, octaves: 9) - 0.42) * (70 + min(env, 900) * 0.62) * far
+        var env = cbrt(sum)
+        if !kind.spurs.isEmpty, x * x + z * z < 900 * 900 {
+            let sx = x + 22 * noise(x / 75, z / 75, seed: 11), sz = z + 22 * noise(x / 75, z / 75, seed: 12)
+            // gullies run down the sides and get deeper on the way
+            let gully = ridged(x / 105 + 3.7, z / 105 + 8.2, octaves: 5) - 0.45
+            for p in kind.spurs {
+                let d = ((sx - p.x) * (sx - p.x) + (sz - p.z) * (sz - p.z)).squareRoot()
+                let down = max((d * d + p.r * p.r * 0.12).squareRoot() - p.r * 0.35, 0)
+                let side = p.h - 0.74 * down + gully * min(14 + down * 0.45, 52), k: Float = 16      // blended where two meet
+                let m = max(k - abs(env - side), 0) / k
+                env = max(env, side) + m * m * k * 0.25
+            }
+        }
+        var h = kind.valley + env
+        h += (ridged(x / 980 + 11.3, z / 980 + 4.1, octaves: 9) - 0.42) * (70 + min(env, 900) * 0.62) * far * kind.roughness
         if far < 1 {
             let near = 1 - far
-            h += near * (noise(x / 46, z / 46) * 15 + noise(x / 17, z / 17) * 6 + (ridged(x / 60, z / 60, octaves: 6) - 0.4) * 44)
+            h += near * (noise(x / 46, z / 46) * 15 + noise(x / 17, z / 17) * 6 + (ridged(x / 60, z / 60, octaves: 6) - 0.4) * 44) * kind.nearRoughness
+        }
+        if let (shore, level) = water(x, z), shore < 340 {      // flat on the water, then banks that rise into the landscape
+            h = shore < 0 ? level : simd_mix(level + shore * 0.05, max(h, level + 3), smooth(0, 340, shore))
         }
         return h
     }
@@ -158,7 +188,7 @@ final class SceneData {
         // Polar grid around the viewer, so triangles stay about the same size on screen at any distance.
         let cols = Self.terrainCols, rows = Self.terrainRows
         let r0: Float = 45, r1: Float = 12500, half: Float = 62 * .pi / 180
-        let sun = Self.sunDir
+        let sun = kind.sunDir
         let sunFlat = simd_length(F2(sun.x, sun.z))
         do {
             nonisolated(unsafe) let out = terrain.base
@@ -168,23 +198,27 @@ final class SceneData {
                 for j in 0..<cols {
                     let a = -half + 2 * half * Float(j) / Float(cols - 1)
                     let x = r * sin(a), z = -r * cos(a)
-                    let h = Self.height(x, z)
-                    let hx0 = Self.height(x - e, z), hx1 = Self.height(x + e, z)
-                    let hz0 = Self.height(x, z - e), hz1 = Self.height(x, z + e)
+                    let h = height(x, z)
+                    let hx0 = height(x - e, z), hx1 = height(x + e, z)
+                    let hz0 = height(x, z - e), hz1 = height(x, z + e)
                     let normal = simd_normalize(F3(hx0 - hx1, 2 * e, hz0 - hz1))
                     // broad curvature: ridges catch light, gullies stay dark
                     let w = e * 7
-                    let avg = (Self.height(x - w, z) + Self.height(x + w, z) + Self.height(x, z - w) + Self.height(x, z + w)) / 4
+                    let avg = (height(x - w, z) + height(x + w, z) + height(x, z - w) + height(x, z + w)) / 4
                     let curv = min(max(0.5 + (h - avg) / (w * 1.4), 0), 1)
                     var vis: Float = 1, t = max(3, r * 0.006)
                     for _ in 0..<26 {
                         let y = h + sun.y / sunFlat * t
-                        let g = Self.height(x + sun.x / sunFlat * t, z + sun.z / sunFlat * t)
+                        let g = height(x + sun.x / sunFlat * t, z + sun.z / sunFlat * t)
                         vis = min(vis, 0.5 + (y - g) / (t * 0.09))
                         if vis <= 0 { vis = 0; break }
                         t *= 1.24
                     }
-                    out[i * cols + j] = TerrainVertex(p: F4(x, h, z, max(vis, 0)), n: F4(normal, curv))
+                    if kind == .morning, r < 1300 {      // the snow in a wood lies in the shade of its trees, which reaches a little out of it
+                        vis *= 1 - 0.95 * max(wooded(x, z), wooded(x + sun.x / sunFlat * 9, z + sun.z / sunFlat * 9)) * (1 - smooth(850, 1300, r))
+                    }
+                    let shore = water(x, z)?.shore ?? 200       // the length of the normal says how far the water is: 2 at its edge, more on it, 1 far away
+                    out[i * cols + j] = TerrainVertex(p: F4(x, h, z, max(vis, 0)), n: F4(normal * (2 - min(max(shore / 200, -1), 1)), curv))
                 }
             }
             terrain.count = cols * rows
@@ -197,60 +231,142 @@ final class SceneData {
         }
     }
 
+    /// 0...1: how much of a wood this is, for the scene with woods instead of scattered trees.
+    private func wooded(_ x: Float, _ z: Float) -> Float {
+        smooth(-0.05, 0.13, noise(x / 120, z / 62, seed: 9) + 0.42 * noise(x / 31, z / 27, seed: 10) + 0.18 * noise(x / 11, z / 11, seed: 11) - 0.10)
+    }
+
+    /// Dense stands with ragged edges and clearings: the trees keep a distance from each other instead of an even spread over
+    /// the picture, get smaller towards the edge of a wood, and a few stand outside it.
+    private func plantWoods() {
+        var rng = RNG(78), planted = 0, taken: [SIMD2<Int32>: F2] = [:]
+        let cell: Float = 5
+        for _ in 0..<90000 where planted < kind.trees {
+            let r = (rng.f(0, 1) * (950 * 950 - 75 * 75) + 75 * 75).squareRoot(), a = rng.f(-1.05, 1.05)
+            let x = r * sin(a), z = -r * cos(a), wood = wooded(x, z), alone = rng.f(0, 1), size = rng.f(0, 1), shape = rng.f(0, 1)
+            if wood < 0.12 && alone > 0.012 || wood >= 0.12 && alone > 0.25 + wood { continue }
+            let room = simd_mix(5.2, 9.5, smooth(150, 800, r)), at = F2(x, z), n = Int32((room / cell).rounded(.up)), home = SIMD2(Int32((x / cell).rounded(.down)), Int32((z / cell).rounded(.down)))
+            var free = true
+            for i in -n...n { for j in -n...n where free { if let other = taken[home &+ SIMD2(i, j)], simd_length(other - at) < room { free = false } } }
+            guard free else { continue }
+            let h = height(x, z)
+            if simd_normalize(F3(height(x - 2, z) - height(x + 2, z), 4, height(x, z - 2) - height(x, z + 2))).y < 0.50 { continue }
+            taken[home] = at
+            let tall = (6 + 9 * wood * (0.55 + 0.45 * size) + 3 * size) * simd_mix(1, 1.25, smooth(300, 900, r)), wide: Float = shape < 0.35 ? 0.72 : shape > 0.80 ? 1.2 : 1
+            pine(at: F3(x, h - 0.6, z), height: tall * (wide < 1 ? 1.15 : wide > 1 ? 0.85 : 1), tiers: r < 230 ? 7 : r < 450 ? 5 : 4, segments: r < 230 ? 14 : r < 450 ? 10 : 7, wide: wide, rng: &rng)
+            planted += 1
+        }
+    }
+
     private func plantForest() {
+        if kind == .morning { plantWoods(); return }
         var rng = RNG(77)
         var planted = 0
-        for _ in 0..<60000 where planted < 1100 {
+        for _ in 0..<60000 where planted < kind.trees {
             let r = 70 * pow(16, rng.f(0, 1)), a = rng.f(-1.05, 1.05)
             let x = r * sin(a), z = -r * cos(a)
-            let h = Self.height(x, z)
-            if h < -215 { continue }
-            let slope = simd_normalize(F3(Self.height(x - 2, z) - Self.height(x + 2, z), 4, Self.height(x, z - 2) - Self.height(x, z + 2))).y
+            let h = height(x, z)
+            if h < kind.treeLine { continue }
+            let slope = simd_normalize(F3(height(x - 2, z) - height(x + 2, z), 4, height(x, z - 2) - height(x, z + 2))).y
             if slope < 0.42 || noise(x / 40, z / 40, seed: 9) < -0.15 { continue }
-            pine(at: F3(x, h - 0.6, z), height: rng.f(6, 12.5), tiers: r < 260 ? 7 : 5, segments: r < 260 ? 18 : 10, rng: &rng)
+            let tall = rng.f(6, 12.5) * kind.treeSize
+            // from here a tree is only its outline: some slender, some broad
+            let shape = kind == .dusk ? 0.5 : rng.f(0, 1), wide: Float = shape < 0.45 ? 0.55 : shape > 0.85 ? 1.25 : 1
+            pine(at: F3(x, h - 0.6, z), height: tall * (wide < 1 ? 1.2 : wide > 1 ? 0.7 : 1), tiers: (r < 260 ? 7 : 5) + (wide < 1 ? 2 : 0), segments: r < 260 ? 18 : 10, wide: wide, rng: &rng)
             planted += 1
         }
     }
 
     // MARK: The ledge
 
-    static func edgeZ(_ x: Float) -> Float {
-        -5.4 + 1.0 * noise(x * 0.33, 2.2) + 0.32 * noise(x * 1.25, 7.7) + 0.10 * noise(x * 4.1, 1.7)
+    /// Where the ground drops away.
+    func edgeZ(_ x: Float) -> Float {
+        switch kind {
+        case .dusk, .cave: break
+        case .sunrise:      // runs from far on the left to beside the camera on the right
+            return max(-15.5, -15.5 + 0.92 * (x + 9.5)) + 1.4 * noise(x * 0.23, 2.2) + 0.4 * noise(x * 1.1, 7.7) + 0.10 * noise(x * 4.1, 1.7)
+        case .starlight: return -14 + 0.8 * noise(x * 0.2, 2.2) + 0.2 * noise(x * 1.1, 7.7)
+        case .morning: return -11 + 2.2 * noise(x * 0.17, 5.2) + 0.5 * noise(x * 0.9, 7.7) + 0.10 * noise(x * 4.1, 1.7)
+        }
+        return -5.4 + 1.0 * noise(x * 0.33, 2.2) + 0.32 * noise(x * 1.25, 7.7) + 0.10 * noise(x * 4.1, 1.7)
             + 2.6 * smooth(1.2, 7.5, x) - 1.6 * smooth(-1.5, -7, x)
     }
 
-    static func ledgeHeight(_ x: Float, _ z: Float) -> Float {
+    /// How deep the snow is pressed in here, on the path someone took to the fire.
+    private func footprint(_ x: Float, _ z: Float) -> Float {
+        guard kind == .sunrise || kind == .morning, z > 0.7, z < 13.5 else { return 0 }
+        let step: Float = 0.36, n = ((z - 0.8) / step).rounded(), pz = 0.8 + n * step, t = pz - 0.8
+        let middle = kind == .sunrise ? -1.2 + 0.21 * t + 0.55 * sin(t * 0.5) : -1.3 - 0.20 * t + 0.85 * sin(t * 0.42)
+        let px = middle + (Int(n) & 1 == 0 ? 0.13 : -0.13) + 0.04 * noise(n * 3.1, 4.4)
+        let a = (x - px) / 0.095, b = (z - pz) / 0.165, d = a * a + b * b
+        return d > 6 ? 0 : (kind == .sunrise ? 0.5 : 1) * (0.085 * exp(-d * d) - 0.018 * exp(-(d - 2.4) * (d - 2.4) * 1.5))     // with a little rim
+    }
+
+    /// 0...1: how much sun reaches the snow, past the trees and stones.
+    private func sunlight(_ p: F3) -> Float {
+        let sun = kind.sunDir, flat = simd_length(F2(sun.x, sun.z)), s = F2(sun.x, sun.z) / flat, rise = sun.y / flat
+        var lit: Float = 1
+        for t in shades {
+            let to = F2(t.at.x - p.x, t.at.z - p.z), along = simd_dot(to, s), high = t.height * t.wide
+            guard along > -high else { continue }
+            let miss = abs(to.x * s.y - to.y * s.x), up = (p.y + max(along, 0) * rise - t.at.y) / t.height
+            guard up < 1, miss < high * 1.3 else { continue }
+            let k = max((up - t.from - 0.02) / (0.90 - t.from), 0), tier = up * 12
+            let r = up < t.from ? t.height * 0.022 : high * pow(1 - min(k, 1), 0.82) * (1.12 - 0.36 * (tier - tier.rounded(.down)))
+            let soft = 0.02 + along * 0.008
+            lit = min(lit, smooth(r - soft, r + soft, miss))
+        }
+        for o in occluders + contacts where o.w > 0.09 {
+            let to = F3(o.x, o.y, o.z) - p, along = simd_dot(to, sun)
+            if along > 0 { lit = min(lit, smooth(o.w * 0.9, o.w * 1.12, (max(simd_length_squared(to) - along * along, 0)).squareRoot())) }
+        }
+        return lit
+    }
+
+    func ledgeHeight(_ x: Float, _ z: Float) -> Float {
         var h = 0.16 * noise(x * 0.42, z * 0.42) + 0.05 * noise(x * 1.3, z * 1.3, seed: 5) + 0.012 * noise(x * 4, z * 4, seed: 6)
-        h += 1.5 * smooth(-3.9, -9.5, x) + 0.5 * smooth(4.5, 9, x)
-        let df = simd_length(F2(x, z) - F2(fire.x, fire.z))
+        switch kind {
+        case .dusk: h += 1.5 * smooth(-3.9, -9.5, x) + 0.5 * smooth(4.5, 9, x)
+        case .sunrise:
+            let side = x + 1.45
+            h += -0.15 * side * smooth(1.2, 6, abs(side)) + 0.11 * max(z - 2.5, 0) + 0.35 * noise(x * 0.19, z * 0.19, seed: 8) * smooth(3, 7, abs(side))
+        case .cave: h += 1.3 * smooth(-4.6, -10, x) + 0.6 * smooth(5, 10, x) + 0.95 * smooth(3, 11, z) + 0.30 * abs(noise(x * 0.7, z * 0.7, seed: 8)) * smooth(2, 8, z)
+        case .starlight: h += 0.42 * noise(x * 0.16, z * 0.16, seed: 8) * smooth(3, 9, simd_length(F2(x + 2, z - 1))) + 0.9 * smooth(-16, -30, x) + 0.7 * smooth(14, 28, x)
+        case .morning:
+            h += 5.0 * smooth(5, 15, z - 0.12 * (x + 5)) + 0.33 * (x + 5) * smooth(8, 13, z) + 1.6 * smooth(9, 22, abs(x + 2))
+            h += 0.45 * noise(x * 0.21, z * 0.21, seed: 8) * smooth(3, 7, simd_length(F2(x + 1.45, z + 0.55)))
+        }
+        h -= footprint(x, z)
+        let df = simd_length(F2(x, z) - F2(Self.fire.x, Self.fire.z))
         h = h * smooth(0.5, 1.9, df) - 0.10 * (1 - smooth(0.55, 1.15, df))   // flattened and melted around the fire
         let over = edgeZ(x) - z
         h += 0.13 * exp(-(over + 0.45) * (over + 0.45) / 0.16)                // wind-packed lip
         if over > 0 { h -= 5.5 * pow(over, 0.75) + 0.5 * abs(noise(x * 1.1, z * 2.3)) * min(over, 1) }
+        if kind != .dusk, over > 1.5 { h -= 3.5 * (over - 1.5) }      // seen from higher up, so keep it steep
         return h
     }
 
     private func buildLedge() {
-        let cols = 560, rows = 330
+        let plot = kind.plot, cols = plot.cols, rows = plot.rows, sunny = kind == .sunrise || kind == .morning
         let start = UInt32(props.count)
-        let x0: Float = -17, x1: Float = 17, z0: Float = 6, z1: Float = -9
-        let blockers = occluders
+        let x0 = plot.x.lowerBound, x1 = plot.x.upperBound, z0 = plot.z.upperBound, z1 = plot.z.lowerBound
+        let blockers = occluders + contacts
         do {
             nonisolated(unsafe) let out = props.base + props.count
             DispatchQueue.concurrentPerform(iterations: rows) { i in
                 let z = z0 + (z1 - z0) * Float(i) / Float(rows - 1)
                 for j in 0..<cols {
                     let x = x0 + (x1 - x0) * Float(j) / Float(cols - 1), e: Float = 0.025
-                    let h = Self.ledgeHeight(x, z)
-                    let n = simd_normalize(F3(Self.ledgeHeight(x - e, z) - Self.ledgeHeight(x + e, z), 2 * e,
-                                              Self.ledgeHeight(x, z - e) - Self.ledgeHeight(x, z + e)))
+                    let h = ledgeHeight(x, z)
+                    let n = simd_normalize(F3(ledgeHeight(x - e, z) - ledgeHeight(x + e, z), 2 * e,
+                                              ledgeHeight(x, z - e) - ledgeHeight(x, z + e)))
                     var ao: Float = 1
                     for o in blockers {
                         let d = simd_length(F2(x, z) - F2(o.x, o.z)) / max(o.w, 0.01)
                         ao *= 1 - 0.55 * exp(-max(d - 0.8, 0) * 3.2)
                     }
                     let df = simd_length(F2(x, z) - F2(Self.fire.x, Self.fire.z))
-                    out[i * cols + j] = PropVertex(p: F4(x, h, z, Mat.ledge), n: F4(n, ao), c: F4(df, 0, 0, 0))
+                    out[i * cols + j] = PropVertex(p: F4(x, h, z, Mat.ledge), n: F4(n, ao), c: F4(df, sunny ? sunlight(F3(x, h, z)) : 0, lampLight(F3(x, h, z), n), 0))
                 }
             }
         }
@@ -268,7 +384,6 @@ final class SceneData {
     private func placeProps() {
         var rng = RNG(5)
         let f = Self.fire
-        func ground(_ x: Float, _ z: Float) -> Float { Self.ledgeHeight(x, z) }
 
         // ring of stones
         for i in 0..<10 {
@@ -288,6 +403,7 @@ final class SceneData {
             let s = rng.f(0.03, 0.06)
             rock(at: F3(f.x + cos(a) * r, -0.07, f.z + sin(a) * r), size: F3(repeating: s), material: Mat.coal, blocksLight: false, cuts: 8, rng: &rng)
         }
+        guard kind == .dusk else { return surroundings(rng: &rng) }
         // seat log and a small stack of spare wood
         log(from: F3(-3.75, 0.19, -0.75), to: F3(-2.75, 0.17, -2.05), radius: 0.21, char: 0, rng: &rng)
         for k in 0..<4 { occluders.append(F4(-3.75 + 0.33 * Float(k), 0.17, -0.75 - 0.43 * Float(k), 0.2)) }
@@ -297,26 +413,15 @@ final class SceneData {
         }
         occluders.append(F4(0.32, 0.12, -1.75, 0.22))
 
-        // boulders framing the view
-        let boulders: [(Float, Float, F3)] = [
-            (-4.7, -3.3, F3(0.80, 0.70, 0.7)), (-6.2, -2.7, F3(1.15, 1.15, 1.0)), (-3.75, -3.9, F3(0.5, 0.38, 0.45)),
-            (3.5, -2.55, F3(0.62, 0.48, 0.5)), (4.45, -2.0, F3(0.85, 0.80, 0.75)), (5.9, -1.3, F3(1.15, 1.10, 1.0)),
-            (2.75, -2.75, F3(0.27, 0.2, 0.25)), (1.9, 0.5, F3(0.17, 0.11, 0.14)), (-0.3, -4.1, F3(0.3, 0.2, 0.26)),
-            (-4.5, 0.5, F3(0.42, 0.33, 0.4)),
-        ]
-        for (x, z, s) in boulders { rock(at: F3(x, ground(x, z) + s.y * 0.32, z), size: s, rng: &rng) }
-
-        // near pines
-        for (x, z, h) in [(Float(-6.9), Float(-3.6), Float(7.4)), (-9.6, -5.2, 9.5), (-5.35, -5.0, 3.7), (6.6, -2.3, 4.6), (4.95, -2.95, 1.9)] {
-            pine(at: F3(x, ground(x, z) - 0.05, z), height: h, tiers: h > 6 ? 14 : h > 3 ? 11 : 7, segments: h > 6 ? 72 : 48, rng: &rng)
-            occluders.append(F4(x, ground(x, z) + 0.2, z, h * 0.07))
-        }
+        surroundings(rng: &rng)
     }
 
-    private func add(_ v: PropVertex) { propIndices.append(UInt32(props.count)); props.append(v) }
+    func ground(_ x: Float, _ z: Float) -> Float { ledgeHeight(x, z) }
+
+    func add(_ v: PropVertex) { propIndices.append(UInt32(props.count)); props.append(v) }
 
     /// A boulder cut from random planes: a true convex polyhedron, so every facet edge is a straight line.
-    private func rock(at c: F3, size: F3, material: Float = Mat.rock, snowless: Bool = false, blocksLight: Bool = true, cuts: Int = 24, rng: inout RNG) {
+    func rock(at c: F3, size: F3, material: Float = Mat.rock, snowless: Bool = false, blocksLight: Bool = true, cuts: Int = 24, rng: inout RNG) {
         var planes: [(n: F3, d: Float)] = [F3(1, 0, 0), F3(-1, 0, 0), F3(0, 1, 0), F3(0, -1, 0), F3(0, 0, 1), F3(0, 0, -1)].map { ($0, 1.05) }
         for i in 0..<cuts {
             // evenly spread directions with some disorder, so no side is left as one huge face
@@ -345,10 +450,10 @@ final class SceneData {
                 }
             }
         }
-        if blocksLight { occluders.append(F4(c, (size.x + size.y + size.z) / 3 * 0.86)) }
+        if blocksLight { stands(F4(c, (size.x + size.y + size.z) / 3 * 0.86)) }
     }
 
-    private func log(from a: F3, to b: F3, radius: Float, char: Float, rng: inout RNG) {
+    func log(from a: F3, to b: F3, radius: Float, char: Float, rng: inout RNG) {
         let axis = simd_normalize(b - a)
         let u = simd_normalize(simd_cross(axis, abs(axis.y) > 0.9 ? F3(1, 0, 0) : F3(0, 1, 0))), v = simd_cross(axis, u)
         let sides = 20, rings = 10, seed = rng.f(0, 50)
@@ -375,7 +480,7 @@ final class SceneData {
 
     /// Stacked skirts with a zig-zag hem. c.x = 0 at the trunk, 1 at the hem; c.y = the c.x at which a skirt comes out from
     /// under the one above; n.w = how much snow lies there (the shader works out the occlusion itself).
-    private func pine(at o: F3, height: Float, tiers: Int, segments: Int, rng: inout RNG) {
+    func pine(at o: F3, height: Float, tiers: Int, segments: Int, wide: Float = 1, rng: inout RNG) {
         let phase = rng.f(0, 6.28)
         _ = rng.f(0, 1)         // keeps the trees where they were
         let lean = F3(rng.f(-0.03, 0.03), 0, rng.f(-0.03, 0.03)) * height
@@ -391,7 +496,7 @@ final class SceneData {
         for t in 0..<tiers {
             let k = Float(t) / Float(tiers)
             let hem = height * (0.12 + 0.80 * k), top = min(hem + height * (0.24 - 0.10 * k), height)
-            let radius = height * 0.235 * pow(1 - k, 0.82) + height * 0.018
+            let radius = height * 0.235 * pow(1 - k, 0.82) * wide + height * 0.018
             let spin = rng.f(0, 6.28)
             var jag: [Float] = []
             for s in 0..<segments { jag.append((s % 2 == 0 ? 1.0 : 0.74) * rng.f(0.86, 1.1)) }

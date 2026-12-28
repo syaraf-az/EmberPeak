@@ -12,7 +12,10 @@ enum LockScreen {
     private static let movie = ours.appendingPathComponent("lockscreen.mov"), thumb = ours.appendingPathComponent("lockscreen.png")
 
     /// Raise this when the scene looks different, so that Moving Video records it again.
-    private static let look = "2", madeWith = ours.appendingPathComponent("lockscreen-look")
+    private static let look = "2"
+    /// What the video shows: that, and which scene.
+    private static var wantedLook: String { SceneKind.chosen == .dusk ? look : "\(look) \(SceneKind.chosen.id)" }
+    private static let madeWith = ours.appendingPathComponent("lockscreen-look")
 
     private static let system = URL(fileURLWithPath: "/System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/Contents/Resources")
     private static let domain = "com.apple.wallpaper.aerial" as CFString, key = "AerialManifestLocalPathOverride" as CFString
@@ -57,10 +60,10 @@ enum LockScreen {
         return CGSize(width: even(height * aspect * k), height: even(height * k))
     }
 
-    /// Whether to record again, because there is no video yet, the scene has changed since, or a screen has been added that
+    /// Whether to record again, because there is no video yet, the scene is another one or has changed since, or a screen has been added that
     /// the video is too small for.
     static var needsRecording: Bool {
-        guard hasRecording, (try? String(contentsOf: madeWith, encoding: .utf8)) == look, let size = size(of: movie) else { return true }
+        guard hasRecording, (try? String(contentsOf: madeWith, encoding: .utf8)) == wantedLook, let size = size(of: movie) else { return true }
         let wanted = wantedSize
         return size.width < wanted.width * 0.95 || size.height < wanted.height * 0.95
     }
@@ -93,16 +96,17 @@ enum LockScreen {
     static func record() throws {
         try FileManager.default.createDirectory(at: ours, withIntermediateDirectories: true)
         let part = ours.appendingPathComponent("lockscreen-part.mov")
+        let made = wantedLook, scene = ["--scene", SceneKind.chosen.id]
         for args in [["--record", part.path], ["--snapshot", thumb.path, "--size", "214x130", "--seconds", "5"]] {
             let p = Process()
             p.executableURL = Bundle.main.executableURL
-            p.arguments = args
+            p.arguments = args + scene
             try p.run(); p.waitUntilExit()
             guard p.terminationStatus == 0 else { throw fail("The lock screen video could not be recorded.") }
         }
         try? FileManager.default.removeItem(at: movie)
         try FileManager.default.moveItem(at: part, to: movie)
-        try look.write(to: madeWith, atomically: true, encoding: .utf8)
+        try made.write(to: madeWith, atomically: true, encoding: .utf8)
     }
 
     static func register(recording: Bool) throws {
@@ -116,7 +120,7 @@ enum LockScreen {
             throw fail("This version of macOS stores its aerials differently, so nothing was changed.")
         }
         let copies = folder.appendingPathComponent("lockscreen.mov"), picture = folder.appendingPathComponent("lockscreen.png")
-        let sub: Entry = ["id": group, "preferredOrder": -1, "localizedNameKey": "EmberPeak", "localizedDescriptionKey": "A campfire above a sea of clouds.",
+        let sub: Entry = ["id": group, "preferredOrder": -1, "localizedNameKey": "EmberPeak", "localizedDescriptionKey": "A campfire in the snow.",
                           "previewImage": picture.absoluteString, "representativeAssetID": asset]
         categories[i]["subcategories"] = [sub] + (categories[i]["subcategories"] as? [Entry] ?? [])
         assets.insert(["accessibilityLabel": "EmberPeak", "categories": [landscapes], "id": asset, "includeInShuffle": false,

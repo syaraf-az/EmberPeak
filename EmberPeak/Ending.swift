@@ -19,9 +19,9 @@ final class Ending {
     private var lag: Float = 0
 
     /// `frozen` leaves out the movement, for quitting while paused.
-    init(snow: Float, aspect: Float, frozen: Bool) {
+    init(_ kind: SceneKind, snow: Float, aspect: Float, frozen: Bool) {
         let lead = frozen ? 0 : Int((Self.travelled(Self.length) * 60).rounded())
-        track = .opening(snow: snow, aspect: aspect, ticksBefore: lead)
+        track = .opening(kind, snow: snow, aspect: aspect, ticksBefore: lead)
         tick = Self.lastTick - lead
         before = track.pose
         self.aspect = aspect; self.frozen = frozen

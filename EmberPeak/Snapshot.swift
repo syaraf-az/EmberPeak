@@ -4,9 +4,9 @@ import Metal
 /// Renders frames without a window: the still wallpaper, look checks and GPU timing.
 enum Snapshot {
     static func image(shared: SharedResources, width: Int, height: Int, seconds: Float = 8, scale: Float = 1,
-                      sim: Simulation = Simulation(), frames: Int = 12,
+                      sim: Simulation? = nil, frames: Int = 12,
                       events: (Simulation, Float) -> Void = { _, _ in }) -> (CGImage, gpuMs: Double)? {
-        let r = Renderer(shared: shared, sim: sim)
+        let r = Renderer(shared: shared, sim: sim ?? Simulation(shared.kind))
         r.renderScale = scale
         let dt: Float = 1.0 / 60, aspect = Float(width) / Float(height)
         for i in 0..<Int(seconds * 60) { events(r.sim, seconds - Float(i) * dt); r.sim.step(dt, aspect: aspect) }
@@ -39,8 +39,15 @@ enum Snapshot {
     }
 
     /// EmberPeak --check-start: compares the still with the live scene as it starts and as it ends when quitting.
-    static func checkStart(shaderURL: URL) -> Int32 {
-        guard let shared = try? SharedResources(shaderURL: shaderURL) else { print("setup failed"); return 1 }
+    /// Checks every scene unless --scene names one. Fails if either is off.
+    static func checkStart(_ args: [String], shaderURL: URL) -> Int32 {
+        let kinds = args.contains("--scene") ? [SceneKind.named(args)] : SceneKind.allCases
+        return kinds.map { checkStart($0, shaderURL: shaderURL) }.max() ?? 0
+    }
+
+    private static func checkStart(_ kind: SceneKind, shaderURL: URL) -> Int32 {
+        print("\(kind.title):")
+        guard let shared = try? SharedResources(shaderURL: shaderURL, kind: kind) else { print("setup failed"); return 1 }
         let w = 1728, h = 1117, aspect = Float(w) / Float(h)
         func pixels(_ s: Simulation, _ scale: Float) -> [UInt8] {
             [UInt8](image(shared: shared, width: w, height: h, seconds: 0, scale: scale, sim: s, frames: 1)!.0.dataProvider!.data! as Data)
@@ -48,11 +55,12 @@ enum Snapshot {
         func diff(_ a: [UInt8], _ b: [UInt8]) -> Double {
             var t = 0; for i in a.indices { t += abs(Int(a[i]) - Int(b[i])) }; return Double(t) / Double(a.count)
         }
-        let still = pixels(.opening(snow: 0.6, aspect: aspect), 1)
-        let live = Simulation.opening(snow: 0.6, aspect: aspect)
+        let still = pixels(.opening(kind, snow: 0.6, aspect: aspect), 1)
+        let live = Simulation.opening(kind, snow: 0.6, aspect: aspect)
         live.cursor = F2(0.7, 0.4)
         live.step(1.0 / 60, aspect: aspect, pace: 0)
-        print(String(format: "still vs first live frame: %.4f of 255 (at battery resolution %.4f)", diff(still, pixels(live, 1)), diff(still, pixels(live, 0.8))))
+        let starts = diff(still, pixels(live, 1))
+        print(String(format: "still vs first live frame: %.4f of 255 (at battery resolution %.4f)", starts, diff(still, pixels(live, 0.8))))
         var last = still
         for i in 0..<240 {
             live.step(1.0 / 60, aspect: aspect, pace: WallpaperView.pace(after: Double(i) / 60))
@@ -68,7 +76,7 @@ enum Snapshot {
         live.cursor = nil
         last = pixels(live, 1)
         print(String(format: "quitting: %.2f away from the still", diff(still, last)))
-        live.ending = Ending(snow: 0.6, aspect: aspect, frozen: false)
+        live.ending = Ending(kind, snow: 0.6, aspect: aspect, frozen: false)
         let n = Int(Ending.length * 60)
         for i in 1...n {
             live.ending?.play(to: Double(i) / 60)
@@ -82,10 +90,13 @@ enum Snapshot {
         if let out = CommandLine.arguments.last, out.hasSuffix(".png") {
             try? write(image(shared: shared, width: w, height: h, seconds: 0, sim: live, frames: 1)!.0, to: URL(fileURLWithPath: out))
         }
-        return 0
+        let ends = diff(still, pixels(live, 1))
+        let good = starts < 0.05 && ends < 0.05
+        print(good ? "ok" : String(format: "FAILED: starts %.4f and ends %.4f away from the still", starts, ends))
+        return good ? 0 : 1
     }
 
-    /// EmberPeak --snapshot out.png [--size WxH] [--cursor x,y] [--click x,y] [--sweep] [--seconds n] [--scale s]
+    /// EmberPeak --snapshot out.png [--scene name] [--size WxH] [--cursor x,y] [--click x,y] [--sweep] [--seconds n] [--scale s]
     static func runCommandLine(_ args: [String], shaderURL: URL) -> Int32 {
         func value(_ k: String) -> String? { args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         func pair(_ k: String, _ sep: Character) -> F2? {
@@ -97,7 +108,7 @@ enum Snapshot {
         let sweep = args.contains("--sweep")
         do {
             let t0 = Date()
-            let shared = try SharedResources(shaderURL: shaderURL)
+            let shared = try SharedResources(shaderURL: shaderURL, kind: .named(args))
             print(String(format: "setup %.2fs, %d terrain and %d prop triangles", Date().timeIntervalSince(t0), shared.terrainCount / 3, shared.propCount / 3))
             var clicked = false
             guard let (img, ms) = image(shared: shared, width: Int(size.x), height: Int(size.y), seconds: Float(value("--seconds") ?? "8") ?? 8,

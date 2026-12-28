@@ -66,7 +66,7 @@ final class Simulation {
     var pinned = false
     /// Below 1 narrows the view, to line up with a wallpaper that is cropped to fill the screen.
     var zoom: Float = 1
-    /// How far the camera stands to the left, so that a tall, narrow screen shows both the fire and the peak: 0 on wide
+    /// How far the camera has moved, usually to the left, so that a tall, narrow screen shows both the fire and the peak: 0 on wide
     /// screens, 1 on a rotated 16:9 one. Moving sideways shifts the fire but hardly the mountain.
     static func slide(for aspect: Float) -> Float { max(0, (1.1 - aspect) / (1.1 - 0.5625)) }
     /// Replaces the slide for this screen's shape, to line up with a video recorded for another one.
@@ -86,9 +86,18 @@ final class Simulation {
 
     private static let lo = F3(-13, -5, -24), hi = F3(13, 8, 5.4)
 
-    init() {
+    let kind: SceneKind
+    private let view: SceneKind.View
+    /// The box of falling snow goes with the camera.
+    private let lo, hi: F3
+
+    init(_ kind: SceneKind) {
+        self.kind = kind
+        view = kind.view
+        let moved = kind == .dusk ? .zero : view.pos - SceneKind.dusk.view.pos + F3(0, view.snow, 0)
+        lo = Self.lo + moved; hi = Self.hi + moved
         for _ in 0..<Self.maxFlakes {
-            let p = F3(rng.f(Self.lo.x, Self.hi.x), rng.f(Self.lo.y, Self.hi.y), rng.f(Self.lo.z, Self.hi.z))
+            let p = F3(rng.f(lo.x, hi.x), rng.f(lo.y, hi.y), rng.f(lo.z, hi.z))
             let big = rng.f(0, 1)
             flakes.append(Flake(p: p, v: .zero, r: 0.009 + 0.017 * big * big, a: rng.f(0.55, 0.95), phase: rng.f(0, 6.28), fall: 0.45 + 0.55 * big))
         }
@@ -98,8 +107,8 @@ final class Simulation {
 
     /// The scene always opens on this exact moment, which is also what the still wallpaper shows.
     /// `ticksBefore` stops that many steps short of it.
-    static func opening(snow: Float, aspect: Float, ticksBefore: Int = 0) -> Simulation {
-        let s = Simulation()
+    static func opening(_ kind: SceneKind, snow: Float, aspect: Float, ticksBefore: Int = 0) -> Simulation {
+        let s = Simulation(kind)
         s.snowTarget = snow; s.snowAmount = snow
         for _ in 0..<(Int(openingTime * 60) - ticksBefore) { s.step(1.0 / 60, aspect: aspect) }
         s.shutter = 0       // the still is sharp, and so is the first live frame
@@ -110,7 +119,9 @@ final class Simulation {
 
     func click(at ndc: F2) {
         let d = (ndc - camera.project(SceneData.fire + F3(0, 0.30, 0))) * F2(camera.tanX / camera.tanY, 1)
-        if simd_length(d) < 0.24 { stokeFire() } else { blast(at: ndc) }
+        // easy to hit, however far away it is
+        let near = SceneKind.dusk.view, size = kind == .dusk ? 1 : simd_length(near.pos - SceneData.fire) / simd_length(camera.pos - SceneData.fire)
+        if simd_length(d) < max(0.24 * size, 0.12) { stokeFire() } else { blast(at: ndc) }
     }
 
     func stokeFire() {
@@ -197,17 +208,18 @@ final class Simulation {
 
     private func aim(aspect: Float) {
         let slide = slide ?? Self.slide(for: aspect)
-        camera.pos = F3(0.10 - slide * 1.1 + look.x * 0.25 + breathe.x * 0.07, 2.35 + look.y * 0.11 + breathe.y * 0.04, 6.3)
-        let yaw = slide * 0.026 + look.x * 0.012 + breathe.x * 0.004, pitch = Float(-0.040) + look.y * 0.009 + breathe.y * 0.003
+        let far = view.sway
+        camera.pos = F3(view.pos.x - slide * view.slide + look.x * 0.25 * far + breathe.x * 0.07 * far, view.pos.y + look.y * 0.11 * far + breathe.y * 0.04 * far, view.pos.z)
+        let yaw = view.yaw + slide * view.turn + look.x * 0.012 + breathe.x * 0.004, pitch = view.pitch + look.y * 0.009 + breathe.y * 0.003
         camera.fwd = simd_normalize(F3(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)))
         camera.right = simd_normalize(simd_cross(camera.fwd, F3(0, 1, 0)))
         camera.up = simd_cross(camera.right, camera.fwd)
-        camera.tanY = tan(20.5 * .pi / 180) * zoom
+        camera.tanY = tan(view.angle * .pi / 180) * zoom
         camera.tanX = camera.tanY * aspect
     }
 
     private func stepFlakes(_ dt: Float) {
-        let lo = Self.lo, size = Self.hi - Self.lo
+        let lo = lo, size = hi - lo
         let ray = cursor.map { camera.ray($0) }
         // cursor velocity as a world-space direction, per metre of depth
         let push = camera.right * cursorVel.x * camera.tanX + camera.up * cursorVel.y * camera.tanY
