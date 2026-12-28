@@ -15,6 +15,10 @@ final class SharedResources {
     let terrainCount: Int, propCount: Int
     private let occluders: [F4]
     let noise: MTLTexture
+    /// The brush strokes in the snow, which of them can touch each patch of it, and the first patch of the large and the
+    /// small ones. Only in the scenes that have them.
+    let strokes: MTLTexture?, strokeList: MTLBuffer?
+    var strokeCorner = SIMD4<Int32>.zero
     let sky, terrain, prop, flame, particle, bright, down, up, composite, mix: MTLRenderPipelineState
     let writeDepth, testDepth: MTLDepthStencilState
 
@@ -108,6 +112,27 @@ final class SharedResources {
         mix = try pipe("fullscreenVS", "mixFS", format: SharedResources.output, scene: false)
         composite = try pipe("fullscreenVS", "compositeFS", format: SharedResources.output, scene: false)
 
+        if let list = lib.makeFunction(name: "strokeList"), let map = lib.makeFunction(name: "strokeMap") {
+            let n = 640, cells = n / 8 + 2          // 8 patches to a cell of 1.05 or 0.46 m
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Uint, width: n, height: n, mipmapped: false)
+            d.textureType = .type2DArray; d.arrayLength = 2; d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private
+            // around a spot a little in front of the camera
+            let at = F2(kind.view.pos.x, kind.view.pos.z - 4)
+            func corner(_ grid: Float) -> SIMD2<Int32> { SIMD2(Int32((at.x / grid).rounded()), Int32((at.y / grid).rounded())) &* 8 &- Int32(n / 2) }
+            strokeCorner = SIMD4(lowHalf: corner(1.05), highHalf: corner(0.46))
+            let texture = device.makeTexture(descriptor: d)!, buffer = device.makeBuffer(length: cells * cells * 2 * 40, options: .storageModePrivate)!
+            let cb = queue.makeCommandBuffer()!, e = cb.makeComputeCommandEncoder()!
+            e.setBytes(&strokeCorner, length: 16, index: 0)
+            e.setBuffer(buffer, offset: 0, index: 1)
+            e.setTexture(texture, index: 0)
+            for (f, size) in [(list, cells), (map, n)] {
+                e.setComputePipelineState(try device.makeComputePipelineState(function: f))
+                e.dispatchThreads(MTLSize(width: size, height: size, depth: 2), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+            }
+            e.endEncoding(); cb.commit()
+            (strokes, strokeList) = (texture, buffer)
+        } else { (strokes, strokeList) = (nil, nil) }
+
         func depth(write: Bool) -> MTLDepthStencilState {
             let d = MTLDepthStencilDescriptor()
             d.depthCompareFunction = .greaterEqual; d.isDepthWriteEnabled = write
@@ -194,6 +219,12 @@ final class Renderer {
         e.setRenderPipelineState(shared.prop)
         e.setVertexBuffer(shared.propVB, offset: 0, index: 1)
         e.setFragmentBuffer(shared.occluderVB, offset: 0, index: 2)
+        if let strokes = shared.strokes {
+            var corner = shared.strokeCorner
+            e.setFragmentTexture(strokes, index: 1)
+            e.setFragmentBytes(&corner, length: 16, index: 4)
+            e.setFragmentBuffer(shared.strokeList, offset: 0, index: 5)
+        }
         let sectors = shared.fireShadows(from: sim.firePos)
         e.setFragmentBytes(sectors, length: sectors.count * 4, index: 3)
         e.drawIndexedPrimitives(type: .triangle, indexCount: mesh.prop.count, indexType: .uint32, indexBuffer: mesh.prop.indices, indexBufferOffset: 0)

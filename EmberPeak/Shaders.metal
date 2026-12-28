@@ -90,6 +90,7 @@ struct Uniforms {
 };
 
 constexpr sampler rep(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+constexpr sampler repFlat(filter::linear, mip_filter::linear, address::repeat);     // cheaper, for noise that needn't stay sharp at a shallow angle
 constexpr sampler lin(filter::linear, address::clamp_to_edge);
 
 static float ss(float a, float b, float x) { return smoothstep(a, b, x); }
@@ -105,10 +106,10 @@ static float hash1(float2 p) {
 }
 
 // p is in noise cells; the texture tiles every 32
-static float fbm(texture2d<float> t, float2 p, int oct) {
+static float fbm(texture2d<float> t, float2 p, int oct, sampler how = rep) {
     float s = 0, a = 0.5, n = 0;
     for (int i = 0; i < oct; i++) {
-        s += a * t.sample(rep, p / 32.0)[i & 3];
+        s += a * t.sample(how, p / 32.0)[i & 3];
         n += a; a *= 0.5;
         p = float2(p.x * 1.6 - p.y * 1.2, p.x * 1.2 + p.y * 1.6) + 5.3;
     }
@@ -200,6 +201,7 @@ static float3 starLayer(float2 at, float scale, float from, float big, float tim
 
 // The Milky Way, rising out of the afterglow
 static float3 milkyWay(float3 col, float az, float el, float time, texture2d<float> nt) {
+    if (el < 0.09) return col;                  // it only starts above this
     float x = az - skySun.x - 0.10 - 0.22 * el + 0.05 * sin(el * 9.0), wide = 0.10 + 0.30 * el;
     float2 p = float2(x * 9.0, el * 9.0);
     float n = fbm(nt, p + 1.7, 5), m = fbm(nt, p * 1.9 + 8.3, 5), rift = fbm(nt, float2(x * 11.0 + 4.0, el * 7.0 + 2.0), 5);
@@ -238,12 +240,15 @@ static float3 skyColor(float3 d, float time, constant Uniforms& u, texture2d<flo
     }
 
     // high thin streaks
-    float ci = fbm(nt, float2(az * 5.0 + el * 6.0 + time * 0.004, el * 34.0), 4);
-    col = mix(col, streakC, ss(0.55, 0.74, ci) * streakK * ss(0.10, 0.2, el) * (1 - ss(0.30, 0.44, el)));
+    if (streakK > 0 && el < 0.45) {
+        float ci = fbm(nt, float2(az * 5.0 + el * 6.0 + time * 0.004, el * 34.0), 4);
+        col = mix(col, streakC, ss(0.55, 0.74, ci) * streakK * ss(0.10, 0.2, el) * (1 - ss(0.30, 0.44, el)));
+    }
 
     // cumulus banks, flat-shaded in three tones
     for (int layer = 0; layer < 2; layer++) {
         float k = float(layer);
+        if (el > max(cloudHigh - 0.09 * k, 0.02) + 0.06) continue;      // no bank reaches this high
         float2 p = float2(az * (6.5 + 2.5 * k) + time * (0.0035 + 0.003 * k) + k * 9.0, el * (13.0 + 4.0 * k) + k * 4.0);
 #if SCENE == 2
         p = float2(p.x * 0.62 + p.y * 0.42, p.y * 1.25 - p.x * 0.10);           // combed out by the wind
@@ -484,42 +489,91 @@ static float coalGlow(texture2d<float> nt, float2 xz, float t) { return ss(0.36,
 static float glitter(float h, float3 V, float t) { return ss(0.90, 1.0, sin(h * 400 + t * 1.3 + dot(V.xz, float2(60, 47)))); }
 
 #if BRUSHED
-/// Separate brush strokes lying over each other. Each has its own place, angle, length, width and shade, a clean start and
-/// a dry end. x = the shade of the stroke on top (-0.5...0.5), y = the grain its bristles left.
-static float2 brushStrokes(float2 q, float grid, float seed, float2 fire, texture2d<float> nt) {
-    float2 home = floor(q / grid), sum = 0; float all = 1e-4;
-    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-        float2 id = home + float2(i, j);
-        float a = hash1(id + seed), b = hash1(id + seed + 17.3);
-        float2 mid = (id + 0.5 + 0.7 * (float2(a, b) - 0.5)) * grid, d = q - mid;
-        float reach = grid * mix(0.50, 0.98, b);
-        if (dot(d, d) > 1.1025 * reach * reach + 0.22 * grid * grid) continue;      // too far away at any angle or width
-        float c = hash1(id + seed + 41.9), e = hash1(id + seed + 73.1);
-        // along the slope, swinging a little from place to place, and away from the fire close to it
-        float2 off = mid - fire;
-        float turn = 0.36 + 0.34 * sin(mid.x * 0.43 + mid.y * 0.29) + 0.22 * sin(mid.y * 0.71 - mid.x * 0.17 + 2.0) + (c - 0.5) * 0.9;
-        float2 dir = float2(cos(turn), sin(turn)), out = off / max(length(off), 0.05);
-        dir = normalize(mix(dir, dot(dir, out) < 0 ? -out : out, exp(-dot(off, off) / 9.0) * 0.9));
-        if (e > 0.5) dir = -dir;                                    // pulled from either side
-        float x = dot(d, dir) / reach, y = (dot(d, float2(-dir.y, dir.x)) + 0.10 * grid * (e - 0.5) * x * x) / (grid * mix(0.13, 0.36, c * c));
+/// Separate brush strokes lying over each other, one for each cell of a grid. Each has its own place, angle, length, width
+/// and shade, a clean start and a dry end.
+struct Stroke { float2 mid, dir; float a, b, c, e, reach, wide; };
+
+static Stroke strokeIn(float2 id, float grid, float seed, float2 fire) {
+    Stroke s;
+    s.a = hash1(id + seed); s.b = hash1(id + seed + 17.3); s.c = hash1(id + seed + 41.9); s.e = hash1(id + seed + 73.1);
+    s.mid = (id + 0.5 + 0.7 * (float2(s.a, s.b) - 0.5)) * grid;
+    s.reach = grid * mix(0.50, 0.98, s.b); s.wide = grid * mix(0.13, 0.36, s.c * s.c);
+    // along the slope, swinging a little from place to place, and away from the fire close to it
+    float2 off = s.mid - fire;
+    float turn = 0.36 + 0.34 * sin(s.mid.x * 0.43 + s.mid.y * 0.29) + 0.22 * sin(s.mid.y * 0.71 - s.mid.x * 0.17 + 2.0) + (s.c - 0.5) * 0.9;
+    float2 dir = float2(cos(turn), sin(turn)), out = off / max(length(off), 0.05);
+    s.dir = normalize(mix(dir, dot(dir, out) < 0 ? -out : out, exp(-dot(off, off) / 9.0) * 0.9));
+    if (s.e > 0.5) s.dir = -s.dir;                                  // pulled from either side
+    return s;
+}
+
+// SceneData.fire: u.firePos flickers, and the strokes would twitch with it
+constant float2 strokeFire = float2(-1.45, -0.55);
+constant float strokeGrid[2] = { 1.05, 0.46 }, strokeSeed[2] = { 3.0, 57.0 }, strokeShift[2] = { 0.0, 0.7 };      // large and small ones
+
+// Worked out once, because doing it for every pixel took a fifth of the drawing time: the strokes themselves, and which of
+// the nine around a cell can touch each eighth of it. On average that is about one.
+constant int strokeCells = 82;       // 80 across the map and one more on every side; the renderer knows it too
+
+static int strokeAt(int2 cell, int k, constant int4& corner) {
+    int2 i = cell - (k == 0 ? corner.xy : corner.zw) / 8 + 1;
+    return (k * strokeCells + i.y) * strokeCells + i.x;
+}
+
+kernel void strokeList(device Stroke* list [[buffer(1)]], constant int4& corner [[buffer(0)]], uint3 at [[thread_position_in_grid]]) {
+    int k = at.z; int2 cell = int2(at.xy) - 1 + (k == 0 ? corner.xy : corner.zw) / 8;
+    list[strokeAt(cell, k, corner)] = strokeIn(float2(cell), strokeGrid[k], strokeSeed[k], strokeFire + strokeShift[k]);
+}
+
+kernel void strokeMap(texture2d_array<ushort, access::write> map [[texture(0)]], constant int4& corner [[buffer(0)]], uint3 at [[thread_position_in_grid]]) {
+    int k = at.z; float grid = strokeGrid[k];
+    float2 patch = float2(int2(at.xy) + (k == 0 ? corner.xy : corner.zw)), q = (patch + 0.5) / 8 * grid, home = floor(patch / 8);
+    float slack = grid * 0.0925;                                    // half the diagonal of a patch, and a bit
+    uint near = 0;
+    for (int n = 0; n < 9; n++) {
+        Stroke s = strokeIn(home + float2(n % 3 - 1, n / 3 - 1), grid, strokeSeed[k], strokeFire + strokeShift[k]);
+        float2 d = q - s.mid;
+        if (abs(dot(d, s.dir)) < 1.05 * s.reach + slack && abs(dot(d, float2(-s.dir.y, s.dir.x))) < 1.3 * s.wide + 0.056 * grid + slack) near |= 1 << n;
+    }
+    map.write(ushort4(near), at.xy, k);
+}
+
+/// x = the shade of the stroke on top (-0.5...0.5), y = the grain its bristles left.
+static float2 brushStrokes(float2 q, int k, texture2d<float> nt, texture2d_array<ushort> map, const device Stroke* list, constant int4& corner) {
+    float grid = strokeGrid[k];
+    q += strokeShift[k];
+    float2 cell = q / grid, home = floor(cell), sum = 0; float all = 1e-4;
+    int2 patch = int2(floor(cell * 8)) - (k == 0 ? corner.xy : corner.zw);
+    if (any(patch < 0) || any(patch >= int(map.get_width()))) return 0;
+    uint near = map.read(uint2(patch), k).x;
+    while (near != 0) {
+        int n = ctz(near); near &= near - 1;
+        Stroke s = list[strokeAt(int2(home) + int2(n % 3 - 1, n / 3 - 1), k, corner)];
+        float2 d = q - s.mid;
+        float x = dot(d, s.dir) / s.reach, y = (dot(d, float2(-s.dir.y, s.dir.x)) + 0.10 * grid * (s.e - 0.5) * x * x) / s.wide;
         if (abs(x) > 1.05 || abs(y) > 1.3) continue;
-        float hair = nt.sample(rep, float2(x * 0.7 + a * 31.0, y * 3.4 + b * 27.0) / 32.0, level(0)).x - 0.5;
-        float fine = nt.sample(rep, float2(x * 1.6 + c * 29.0, y * 9.0 + a * 23.0) / 32.0, level(0)).z - 0.5;
+        float hair = nt.sample(rep, float2(x * 0.7 + s.a * 31.0, y * 3.4 + s.b * 27.0) / 32.0, level(0)).x - 0.5;
+        float fine = nt.sample(rep, float2(x * 1.6 + s.c * 29.0, y * 9.0 + s.a * 23.0) / 32.0, level(0)).z - 0.5;
         float ink = ss(0.0, 0.22, 1 - abs(y) + hair * 0.45) * ss(0.0, 0.10, 1 - abs(x) + hair * (x > 0 ? 1.1 : 0.25));
         ink *= 1 - ss(0.15, 1.0, x) * ss(-0.10, 0.16, fine + hair * 0.5) * 0.9;      // the paint runs out
-        float w = ink * exp(13.0 * e);                              // the stroke laid last covers the others
-        sum += w * float2(a - 0.5, fine + hair * 0.6); all += w;
+        float w = ink * exp(13.0 * s.e);                            // the stroke laid last covers the others
+        sum += w * float2(s.a - 0.5, fine + hair * 0.6); all += w;
     }
     return sum / all;
 }
 #endif
 
 fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]], const device float4* occ [[buffer(2)]], constant uint* sectors [[buffer(3)]],
+#if BRUSHED
+                       texture2d_array<ushort> strokes [[texture(1)]], const device Stroke* strokeList [[buffer(5)]], constant int4& corner [[buffer(4)]],
+#endif
                        texture2d<float> nt [[texture(0)]]) {
     float3 P = in.wp, N = normalize(in.n), V = normalize(u.camPos.xyz - P);
     int m = int(in.mat + 0.5);
-    float n1 = fbm(nt, (P.xz + P.y * 0.7) * 2.2, 4) - 0.5;
-    float n2 = fbm(nt, float2(P.x + P.z, P.y * 0.6) * 7.0, 3) - 0.5;
+    float n1 = fbm(nt, (P.xz + P.y * 0.7) * 2.2, 4, repFlat) - 0.5;
+    // on open snow the second noise would only shape the rock and dirt that it covers
+    bool open = SCENE != 2 && m == 0 && N.y > 0.69 && in.c.x > 1.30;
+    float n2 = open ? 0 : fbm(nt, float2(P.x + P.z, P.y * 0.6) * 7.0, 3, repFlat) - 0.5;
     Clock k = clockOf(u);
 
     float3 alb = 1, base; float snow = 0, soft = 0.25, glowing = 0, ao = in.ao, camD = length(P - u.camPos.xyz);
@@ -530,11 +584,11 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         float cliff = 1 - ss(0.42, 0.52, N.y + n2 * 0.3);
         snow = (1 - melt) * (1 - cliff); soft = 0.30;
 #if SCENE == 2
-        snow *= ss(0.50, 0.54, fbm(nt, P.xz * float2(0.34, 0.62) + 4.0, 5) - 0.10 * ss(1.5, 6.0, P.z));      // bare rock with snow in the hollows
+        snow *= ss(0.50, 0.54, fbm(nt, P.xz * float2(0.34, 0.62) + 4.0, 5, repFlat) - 0.10 * ss(1.5, 6.0, P.z));      // bare rock with snow in the hollows
 #endif
         float3 dirt = mix(dirtDark, dirtLit, ss(0.48, 0.54, n2 + 0.5));
 #if SCENE == 2
-        dirt = mix(dirtDark, dirtLit, ss(0.47, 0.51, fbm(nt, P.xz * float2(0.9, 1.9), 4)) * 0.8);
+        dirt = mix(dirtDark, dirtLit, ss(0.47, 0.51, fbm(nt, P.xz * float2(0.9, 1.9), 4, repFlat)) * 0.8);
 #endif
         base = mix(dirt, float3(0.27, 0.31, 0.50) * (1 + n2 * 0.6), cliff);
     } else if (m == 1) {                            // boulders
@@ -543,7 +597,7 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
         base *= 0.92 + 0.16 * in.c.x + n2 * 0.25;
         snow = in.c.y * ss(0.44, 0.49, N.y + n1 * 0.7 + in.c.z * 0.18);
     } else if (m == 2) {                            // bark
-        float grain = fbm(nt, float2(in.c.z * 14.0, in.c.y * 2.5 + in.c.z), 3);
+        float grain = fbm(nt, float2(in.c.z * 14.0, in.c.y * 2.5 + in.c.z), 3, repFlat);
         base = mix(float3(0.20, 0.15, 0.22), float3(0.38, 0.29, 0.34), ss(0.44, 0.52, grain));
         base = mix(base, float3(0.085, 0.07, 0.10), in.c.x);
         snow = (1 - ss(0.1, 0.3, in.c.x)) * ss(0.58, 0.66, N.y + n1 * 0.5);
@@ -582,7 +636,7 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
             float out = (in.c.x - in.c.y) / max(1 - in.c.y, 0.05);          // 0 where the branch appears, 1 at its tip
             // near the trunk the branches are one, so the top of the tree gets a cap
             float apart = in.c.y > 0 ? ss(0.10, 0.60, in.c.x) : ss(0.50, 0.90, in.c.x), middle = mix(0.6, in.ao, apart);
-            float load = (fbm(nt, around * 3.0 + in.c.z * 3.0 + P.y * 0.6, 4) - 0.5) * apart;
+            float load = (fbm(nt, around * 3.0 + in.c.z * 3.0 + P.y * 0.6, 4, repFlat) - 0.5) * apart;
             float lip = 0.16 + 0.58 * middle + load * 1.3 + n2 * 0.35, depth = lip - out;
             snow = ss(-0.02, 0.02, depth);
             upN = 0.40 + 0.52 * ss(0.03, 0.42, depth + (middle - 0.5) * 0.16 + n1 * 0.22);
@@ -593,13 +647,13 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
 #endif
 #if SCENE == 2
     } else if (m == 7) {                            // tent
-        float fold = fbm(nt, float2(in.c.z * 7.0 + in.c.x * 1.5, in.c.y * 3.0), 3) - 0.5, side = dot(N.xz, normalize(u.sunDir.xz));
+        float fold = fbm(nt, float2(in.c.z * 7.0 + in.c.x * 1.5, in.c.y * 3.0), 3, repFlat) - 0.5, side = dot(N.xz, normalize(u.sunDir.xz));
         base = mix(float3(0.33, 0.29, 0.36), float3(0.58, 0.50, 0.48), ss(0.05, 0.20, side + fold * 0.5));
         base = mix(base, float3(0.86, 0.66, 0.54), ss(0.55, 0.70, side + fold * 0.5));
         base *= 1 - 0.28 * ss(0.955, 0.985, in.c.x) - 0.25 * (1 - ss(0.0, 0.05, in.c.y));
         base *= 1.35; soft = 0.35;
     } else if (m == 9) {                            // the mouth of the cave: brush strokes along the arch
-        float a = fbm(nt, float2(in.c.y * 46.0, in.c.x * 15.0 + in.c.y * 9.0), 4), b = fbm(nt, float2(in.c.y * 120.0 + 5.0, in.c.x * 34.0 - in.c.y * 20.0), 3);
+        float a = fbm(nt, float2(in.c.y * 46.0, in.c.x * 15.0 + in.c.y * 9.0), 4, repFlat), b = fbm(nt, float2(in.c.y * 120.0 + 5.0, in.c.x * 34.0 - in.c.y * 20.0), 3, repFlat);
         float tone = a * 0.75 + b * 0.35 + (N.z - 0.45) * 0.22 + N.y * 0.10;
         base = mix(float3(0.050, 0.040, 0.075), float3(0.105, 0.095, 0.165), ss(0.50, 0.54, tone));
         base = mix(base, float3(0.170, 0.170, 0.270), ss(0.62, 0.66, tone));
@@ -610,7 +664,7 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
     } else if (m == 6) {                            // bulbs and lit windows
         return float4(in.c.rgb, 1);
     } else if (m == 8) {                            // cabin boards, and the snow on its roof
-        float line = fract(in.c.y * 5.6), grain = fbm(nt, float2(in.c.z * 1.6, in.c.y * 13.0), 3);
+        float line = fract(in.c.y * 5.6), grain = fbm(nt, float2(in.c.z * 1.6, in.c.y * 13.0), 3, repFlat);
         base = mix(float3(0.23, 0.13, 0.17), float3(0.36, 0.20, 0.20), ss(0.46, 0.54, grain));
         base *= 1 - 0.5 * (1 - ss(0.04, 0.12, min(line, 1 - line)));
         base *= in.c.x < 0 ? 0.80 : 1.45; snow = max(in.c.x, 0.0);
@@ -626,8 +680,8 @@ fragment float4 propFS(POut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
     float2 brush = 0;                               // the shade and the grain of the strokes; faint, or they look like stains
 #if BRUSHED
     if (m == 0 && camD < 30 && snow > 0.01) {
-        float2 q = P.xz + float2(0, P.y * 0.5), fire = float2(-1.45, -0.55);      // SceneData.fire: u.firePos flickers, and the strokes would twitch with it
-        float2 large = brushStrokes(q, 1.05, 3.0, fire, nt), small = camD < 18 ? brushStrokes(q + 0.7, 0.46, 57.0, fire + 0.7, nt) * (1 - ss(12, 18, camD)) : 0;
+        float2 q = P.xz + float2(0, P.y * 0.5);
+        float2 large = brushStrokes(q, 0, nt, strokes, strokeList, corner), small = camD < 18 ? brushStrokes(q, 1, nt, strokes, strokeList, corner) * (1 - ss(12, 18, camD)) : 0;
         brush = float2(large.x * 0.62 + small.x * 0.48, large.y * 0.58 + small.y * 0.42) * (1 - ss(16, 30, camD));
     }
 #endif
