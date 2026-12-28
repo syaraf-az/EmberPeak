@@ -2,6 +2,7 @@ import AppKit
 import IOKit.ps
 import MetalKit
 import ServiceManagement
+import UserNotifications
 
 /// Which parts of the desktop are actually visible, from window bounds only (no screen recording permission).
 enum Desktop {
@@ -193,7 +194,7 @@ final class WallpaperView: MTKView, MTKViewDelegate {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private let shaderURL: URL
     private var shared: SharedResources!
     private var walls: [(window: NSWindow, view: WallpaperView, screen: NSScreen)] = []
@@ -218,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil); return
         }
         still = StillWallpaper(shared: shared)
+        UNUserNotificationCenter.current().delegate = self
         buildStatusItem()
         rebuildWindows()
 
@@ -228,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.updateStill() }
         let dn = DistributedNotificationCenter.default()
         dn.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.locked = true; self?.refresh() }
-        dn.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.locked = false; self?.refresh() }
+        dn.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.locked = false; self?.refresh(); self?.showNewVideo() }
 
         // Mouse buttons only. Watching these needs no permission.
         monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in self?.clicked(NSEvent.mouseLocation) }
@@ -285,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         refresh()
         updateStill()
+        updateVideo()
     }
 
     /// The stills are made for each screen, but there is only one lock screen video, and macOS crops it to fill the others.
@@ -429,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var help: String {
             switch self {
             case .still: "Sets a picture of the scene as the wallpaper of every screen. The lock screen shows it too, without movement."
-            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. Choose it again after picking another scene, after an update that changes it, or after connecting a wider or sharper screen."
+            case .video: "Adds a video of the scene to System Settings, where you pick it. The lock screen then moves. It follows the scene you choose, about a minute later."
             case .own: "Leaves the wallpaper to you, and takes EmberPeak's video out of System Settings."
             }
         }
@@ -438,9 +441,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var wallpaper: Wallpaper { defaults.bool(forKey: "still") ? .still : LockScreen.isRegistered ? .video : .own }
     private var lockBusy = false
 
+    // MARK: Keeping the video up to date
+
+    private var videoJob: LockScreen.Job?, newVideo = false
+    /// One at a time: they write the same files.
+    private let videoWork = DispatchQueue(label: "EmberPeak.video", qos: .utility)
+
+    /// With the moving video as the wallpaper, records it again if it shows another scene or is too small for a new screen.
+    /// Also asked at launch, which finishes one that was interrupted.
+    private func updateVideo() {
+        stopVideoUpdate()
+        guard !quitting, !lockBusy, wallpaper == .video else { return }
+        let job = LockScreen.Job()
+        videoJob = job
+        // a little later, because someone trying out the scenes soon picks another
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [self] in
+            guard videoJob === job else { return }
+            guard LockScreen.needsRecording else { videoJob = nil; return }
+            // macOS only asks the first time. Without permission the video is updated all the same.
+            UNUserNotificationCenter.current().requestAuthorization(options: .alert) { _, _ in }
+            videoWork.async { [self] in
+                let result = Result { try LockScreen.update(job) }
+                DispatchQueue.main.async { [self] in
+                    guard videoJob === job else { return }
+                    videoJob = nil
+                    switch result {
+                    case .success: newVideo = true; showNewVideo()
+                    case .failure(let error):
+                        NSLog("EmberPeak could not update the lock screen video: \(error)")
+                        notify("Lock screen not updated", "The video of \(shared.kind.title) could not be recorded. Choose Moving Video in the menu to try again.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopVideoUpdate() { videoJob?.stop(); videoJob = nil }
+
+    /// macOS plays the old video until its wallpaper processes restart. Not on the lock screen, where that would show;
+    /// on the desktop it happens behind our windows.
+    private func showNewVideo() {
+        guard newVideo, !locked, !quitting else { return }
+        newVideo = false
+        let scene = shared.kind.title
+        videoWork.async { [self] in
+            LockScreen.reload()
+            notify("Lock screen updated", "It now shows \(scene).")
+        }
+    }
+
+    /// Replaces the previous one, so they don't pile up. Does nothing without permission.
+    private func notify(_ title: String, _ text: String) {
+        let c = UNMutableNotificationContent()
+        c.title = title; c.body = text
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "video", content: c, trigger: nil)) { error in
+            if let error { NSLog("EmberPeak could not show a notification: \(error)") }
+        }
+    }
+
+    /// Also show it while our own menu or a message is open.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .list]) }
+
     @objc private func chooseWallpaper(_ s: NSMenuItem) {
         guard let choice = (s.representedObject as? Int).flatMap(Wallpaper.init) else { return }
         let video = LockScreen.isRegistered
+        stopVideoUpdate()
         switch choice {
         case .still:
             defaults.set(true, forKey: "still")
@@ -459,7 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func changeVideo(add: Bool) {
         lockBusy = true
         let recording = add && LockScreen.needsRecording
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
+        videoWork.async(qos: .userInitiated, flags: .enforceQoS) { [self] in
             let result = Result { if add { try LockScreen.register(recording: recording) } else { LockScreen.unregister() } }
             if case .success = result {
                 // an open Settings window keeps showing the old list
@@ -484,11 +550,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSAlert(error: error).runModal()
     }
 
+    func applicationWillTerminate(_ note: Notification) { stopVideoUpdate() }
+
     /// On quit, play the ending, then dissolve into the still it stops on.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let visible = walls.filter { $0.view.isLive && (!$0.view.isPaused || (paused && Desktop.exposedFraction(of: $0.screen) >= 0.02)) }
         guard !visible.isEmpty, !asleep, !locked else { return .terminateNow }
         quitting = true
+        stopVideoUpdate()
         let before = visible[0].view.framesDrawn
         let snow = Snow.opening(for: defaults.double(forKey: "snow"))
         for w in visible {
@@ -554,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         power.submenu = modes
         menu.addItem(power)
-        let paper = NSMenuItem(title: lockBusy ? "Wallpaper & Lock Screen (preparing…)" : "Wallpaper & Lock Screen", action: nil, keyEquivalent: ""), choices = NSMenu()
+        let paper = NSMenuItem(title: "Wallpaper & Lock Screen" + (lockBusy ? " (preparing…)" : videoJob != nil ? " (updating video…)" : ""), action: nil, keyEquivalent: ""), choices = NSMenu()
         let chosen = wallpaper
         for w in Wallpaper.allCases {
             let i = item(w.title, #selector(chooseWallpaper), on: w == chosen, value: w.rawValue)

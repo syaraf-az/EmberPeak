@@ -13,17 +13,18 @@ You only do this once.
 GOOD TO KNOW
 - It changes your desktop picture to a matching still, which is what you see when EmberPeak isn't running.
   To go back, choose Wallpaper & Lock Screen > Don't Change My Wallpaper in its menu, then pick your own in System Settings.
-- Everything is in its menu bar icon: snow amount (Auto drifts between levels), pause, Low Power Mode (follows your
+- Everything is in its menu bar icon: five scenes to choose from, snow amount (Auto drifts between levels), pause, Low Power Mode (follows your
   Mac's own unless you change it), quit.
 - Click the campfire to stoke it. Click elsewhere for a gust. If a click also moves your windows aside, that's a macOS
   setting: System Settings > Desktop & Dock > "Click wallpaper to reveal desktop".
 - "Moving Video", in the same menu, animates the lock screen and is experimental. It records a video first, which can take
   several minutes, and it uses a hidden macOS setting that Apple doesn't support. "Don't Change My Wallpaper" undoes that.
-  Skip it if you're unsure. Choose it again after an update that changes the scene, or after connecting a wider or
-  sharper screen, to record a new video.
+  Skip it if you're unsure. When you pick another scene, it records a new video in the background by itself, which shows
+  up after about a minute.
 - If your Mac struggles, or you use several screens, it lowers its own resolution within a few seconds to stay smooth.
   You may see a short stutter the first time while it finds the right level. It remembers it for next time.
-- It doesn't use the internet or ask for any permissions.
+- It doesn't use the internet. The only thing it may ask is to send notifications, to say when a new lock screen video
+  is ready. You can say no.
 
 TO REMOVE IT
 Choose "Don't Change My Wallpaper", untick "Open at Login" if you turned it on, quit, and move the app to the Trash.

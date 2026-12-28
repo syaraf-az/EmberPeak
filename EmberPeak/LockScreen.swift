@@ -92,8 +92,25 @@ enum LockScreen {
             && (try? String(contentsOf: madeFor, encoding: .utf8)) == ProcessInfo.processInfo.operatingSystemVersionString
     }
 
-    /// Takes about a minute, so it runs in a second copy of the app.
-    static func record() throws {
+    /// A recording that can be stopped from another thread.
+    final class Job: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?, stopped = false
+        var isStopped: Bool { lock.withLock { stopped } }
+
+        func stop() { lock.withLock { stopped = true; if process?.isRunning == true { process?.terminate() } } }
+
+        /// Whether it ran to the end and succeeded.
+        fileprivate func run(_ p: Process) throws -> Bool {
+            try lock.withLock { if !stopped { try p.run(); process = p } }
+            guard !isStopped || p.isRunning else { return false }
+            p.waitUntilExit()
+            return !isStopped && p.terminationStatus == 0
+        }
+    }
+
+    /// Takes up to a minute, so it runs in a second copy of the app.
+    static func record(_ job: Job = Job()) throws {
         try FileManager.default.createDirectory(at: ours, withIntermediateDirectories: true)
         let part = ours.appendingPathComponent("lockscreen-part.mov")
         let made = wantedLook, scene = ["--scene", SceneKind.chosen.id]
@@ -101,8 +118,11 @@ enum LockScreen {
             let p = Process()
             p.executableURL = Bundle.main.executableURL
             p.arguments = args + scene
-            try p.run(); p.waitUntilExit()
-            guard p.terminationStatus == 0 else { throw fail("The lock screen video could not be recorded.") }
+            p.qualityOfService = .utility
+            guard try job.run(p) else {
+                try? FileManager.default.removeItem(at: part)
+                throw fail("The lock screen video could not be recorded.")
+            }
         }
         try? FileManager.default.removeItem(at: movie)
         try FileManager.default.moveItem(at: part, to: movie)
@@ -137,12 +157,39 @@ enum LockScreen {
             try? fm.removeItem(at: dst)
             try fm.copyItem(at: src, to: dst)           // APFS clones, so they take no extra space
         }
-        let source = Array(copies.absoluteString.utf8)  // Apple's downloads carry the same tag
-        setxattr(video.path, "SourceURL", source, source.count, 0, 0)
+        tag(video, from: copies)
         try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: list, options: .atomic)
         try ProcessInfo.processInfo.operatingSystemVersionString.write(to: madeFor, atomically: true, encoding: .utf8)
         CFPreferencesSetAppValue(key, list.path as CFString, domain)
         CFPreferencesAppSynchronize(domain)
+    }
+
+    /// Records the chosen scene and puts it in the place of the video that is there. The entry keeps its id, so it stays
+    /// picked in System Settings. `reload` then makes macOS show it.
+    static func update(_ job: Job) throws {
+        try record(job)
+        do { try replaceVideo() } catch {
+            try? FileManager.default.removeItem(at: madeWith)       // so that it is tried again
+            throw error
+        }
+    }
+
+    /// Each file is swapped in one step, so macOS never finds one missing or half written.
+    static func replaceVideo() throws {
+        let fm = FileManager.default, copies = folder.appendingPathComponent("lockscreen.mov"), picture = folder.appendingPathComponent("lockscreen.png")
+        for (src, dst) in [(movie, copies), (thumb, picture), (movie, video), (thumb, preview)] {
+            let new = dst.appendingPathExtension("new")
+            try? fm.removeItem(at: new)
+            try fm.copyItem(at: src, to: new)
+            if dst == video { tag(new, from: copies) }
+            guard rename(new.path, dst.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        }
+    }
+
+    /// Apple's downloads say where they came from, so ours do too.
+    private static func tag(_ file: URL, from: URL) {
+        let source = Array(from.absoluteString.utf8)
+        setxattr(file.path, "SourceURL", source, source.count, 0, 0)
     }
 
     static func unregister() {
@@ -151,13 +198,14 @@ enum LockScreen {
         for f in [folder, video, preview] { try? FileManager.default.removeItem(at: f) }
     }
 
-    /// EmberPeak --lockscreen add | remove | record | status
+    /// EmberPeak --lockscreen add | remove | record | update | status
     static func runCommandLine(_ args: [String]) -> Int32 {
         do {
             switch args.last {
             case "add": try register(recording: needsRecording); reload()
             case "remove": unregister(); reload()
             case "record": try record()
+            case "update": if isRegistered, needsRecording { try update(Job()); reload() }
             default: break
             }
             print("registered: \(isRegistered), recorded: \(hasRecording), needs recording: \(needsRecording)")

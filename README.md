@@ -22,14 +22,33 @@ Run uses the Release configuration, because generating the scene takes over ten 
 It replaces your desktop picture with a matching still (see [Still wallpaper](#still-wallpaper)). To go back, choose
 Wallpaper & Lock Screen > Don't Change My Wallpaper in its menu and pick your own in System Settings.
 
-Quit, pause, snow amount, Low Power Mode and Open at Login are in the flame icon in the menu bar.
+Quit, pause, scene, snow amount, Low Power Mode and Open at Login are in the flame icon in the menu bar.
+
+## Scenes
+
+Pick one under Scene in the menu; it fades in over the old one after about a second.
+
+- Dusk on the Ledge (`dusk`): the original, at eye level beside the fire
+- Sunrise Valley (`sunrise`): from up a slope that falls away towards wooded ridges, with the sun in a gap between the mountains
+- Cave Above the Clouds (`cave`): from deep inside a cave, past dark rocks to a tent and a red peak
+- Cabin Under the Stars (`starlight`): from low in the snow, looking up at trees, a lit cabin and the Milky Way
+- Snowy Morning (`morning`): from a hillside, looking down on the camp, the long shadows of the trees, and a river winding through the valley
+
+They react the same way. `EmberPeak/Scenes.swift` holds each camera and landscape, `EmberPeak/Scene.swift` the shape of the
+ground, and `EmberPeak/Props.swift` what stands around the fire. The colours and skies are in `EmberPeak/Shaders.metal`, which is compiled
+separately for each scene with `SCENE` set to its number, so an unused scene costs nothing.
+
+If the lock screen video is your wallpaper, it follows: about 8 seconds after you pick a scene, the app records it in the
+background (up to a minute) and puts it in the place of the old video, without anything to choose in System Settings. A
+notification says when it is done.
 
 ## What it reacts to
 
 - Moving the cursor shifts the camera; fast sweeps blow the snow, flame and trees.
 - Clicking the fire (on bare desktop) stokes it. Clicking elsewhere on the desktop sends out a gust.
 
-It uses the cursor position and left mouse clicks only, so it needs no permissions.
+It uses the cursor position and left mouse clicks only, so it needs no permissions. The first time it updates the lock screen
+video by itself, it asks to send notifications, to say when the new one is ready. That is optional.
 
 ## Power
 
@@ -44,14 +63,12 @@ When frames reach the screen late because the GPU is busy, `EmberPeak/Governor.s
 
 ## Still wallpaper
 
-The app sets the system wallpaper to a picture of the scene's opening moment, one per screen size and snow amount.
+The app sets the system wallpaper to a picture of the scene's opening moment, one per scene, screen size and snow amount.
 It always starts on that same moment, fades in over the picture, then eases into motion. Quitting always plays the same
 ending: the scene blends into the last moments before the picture, slows down and stops exactly on it.
 If the lock screen video is the wallpaper instead, quitting restarts Apple's wallpaper processes behind the ending, so the
 video goes back to its first frame, which is the same moment. There is one video for all screens, recorded as wide as the
-widest one connected, and macOS cuts off its sides on the others. After
-connecting a wider or sharper screen, or updating to a version that changes the scene, choose Moving Video again to record a
-new one. Until then the scene zooms to match a cropped video while it starts and ends.
+widest one connected, and macOS cuts off its sides on the others. There the scene zooms to match while it starts and ends.
 Pictures live in `~/Library/Application Support/EmberPeak`, next to `previous-wallpaper-settings.plist`, a copy of the
 wallpaper settings from before the first change. Pictures from earlier builds are deleted once no Space shows them.
 Choosing Wallpaper & Lock Screen > Don't Change My Wallpaper in the menu opens Wallpaper settings so you can pick another one.
@@ -73,12 +90,20 @@ an aerial to a stop by dropping layers; without them it plays once, logs `VideoS
 If the lock screen looks frozen, check **Show on all Spaces** in System Settings > Wallpaper first. macOS shows the wallpaper
 of the Space you lock from, and a Space still set to the EmberPeak picture looks just like a paused video.
 
-After changing how the scene looks: `EmberPeak --lockscreen record`, then `--lockscreen add` (also `remove`, `status`).
+The app records the video again by itself after a scene switch, when a wider or sharper screen is connected, and at launch if
+either was missed. The new file takes the old one's place under the same id, so it stays picked; then Apple's wallpaper processes
+restart behind our windows, or after unlocking if the screen is locked. Switching again or quitting stops the recording.
+
+After changing how a scene looks, raise `look` in `EmberPeak/LockScreen.swift`. By hand: `EmberPeak --lockscreen record`, then
+`--lockscreen add` (also `update`, `remove`, `status`).
 
 ## Layout
 
 - `EmberPeak.xcodeproj`: the Xcode project. The version number is in the target's build settings.
-- `EmberPeak/Scene.swift`: terrain, ledge, rocks, logs, trees
+- `EmberPeak/Scenes.swift`: the list of scenes, their cameras and landscapes
+- `EmberPeak/Scene.swift`: builds terrain, ledge, rocks, logs, pines
+- `EmberPeak/Props.swift`: what stands around the fire in each scene: tent, cave, cabin, lights, bare trees
+- `EmberPeak/Trees.swift`: the kinds of tree, the undergrowth, and the trees that fill the sides on ultrawide screens
 - `EmberPeak/Snow.swift`: snow levels and the Auto cycle (4 minutes per level, 1 minute to change)
 - `EmberPeak/Simulation.swift`: camera, wind, fire, snow, embers, input reactions
 - `EmberPeak/Ending.swift`: what plays on quit
@@ -91,9 +116,10 @@ After changing how the scene looks: `EmberPeak --lockscreen record`, then `--loc
 
 ## Checking changes
 
-    build/EmberPeak.app/Contents/MacOS/EmberPeak --snapshot out.png [--size 1728x1117] [--seconds 8]
-        [--cursor x,y] [--click x,y] [--sweep] [--scale 1]      # coordinates run from -1 to 1
-    build/EmberPeak.app/Contents/MacOS/EmberPeak --check-start  # still vs live scene, starting and quitting
+    build/EmberPeak.app/Contents/MacOS/EmberPeak --snapshot out.png [--scene dusk] [--size 1728x1117]
+        [--seconds 8] [--cursor x,y] [--click x,y] [--sweep] [--scale 1]      # coordinates run from -1 to 1
+    build/EmberPeak.app/Contents/MacOS/EmberPeak --check-start  # still vs live scene, starting and quitting;
+        # every scene unless --scene names one, and it fails if one doesn't match
     build/EmberPeak.app/Contents/MacOS/EmberPeak --diagnose     # live frame counts, never pauses when covered
 
 ## Sharing
@@ -101,6 +127,12 @@ After changing how the scene looks: `EmberPeak --lockscreen record`, then `--loc
 `./package.sh` builds `dist/EmberPeak-<version>.zip` with the app and `docs/read-me-first.txt`. It is signed ad hoc, so macOS
 blocks the first launch until the person clicks Open Anyway in Privacy & Security. Avoiding that needs a paid Apple Developer
 account (Developer ID signing and notarization).
+
+## Releases
+
+`.github/workflows/release.yml` runs when the Xcode project changes on `main`. If there is no `v<version>` tag for its
+`MARKETING_VERSION` yet, it builds on a Mac runner with Xcode 27.3, runs `--check-start` if the runner's GPU can draw the scene,
+and publishes a release with the zip from `package.sh`. So to release, raise the version (both places in the project) and push.
 
 ## License
 
