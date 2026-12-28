@@ -1,0 +1,85 @@
+# Publishes a release whenever MARKETING_VERSION in the Xcode project changes on main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - EmberPeak.xcodeproj/project.pbxproj
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  # Runs on Linux, because Mac minutes cost ten times as much in a private repository and most pushes need none.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      new: ${{ steps.find.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          versions=$(sed -n 's/^[[:space:]]*MARKETING_VERSION = \(.*\);$/\1/p' EmberPeak.xcodeproj/project.pbxproj | sort -u)
+          if ! [[ "$versions" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Expected one version number in the project, found: ${versions//$'\n'/, }"; exit 1
+          fi
+          # matching-refs answers with an empty list instead of an error when there is no such tag
+          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$versions" --jq "map(select(.ref == \"refs/tags/v$versions\")) | length")
+          echo "version=$versions" >> "$GITHUB_OUTPUT"
+          if [ "$found" = 0 ]; then echo "new=true" >> "$GITHUB_OUTPUT"; else echo "v$versions is already tagged, nothing to do."; fi
+
+  release:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0      # the release notes list the commits since the last tag
+      - name: Build and package
+        run: |
+          xcodebuild -version
+          ./package.sh
+          test -f "dist/EmberPeak-$VERSION.zip"
+          mkdir "$RUNNER_TEMP/app"
+          ditto -x -k "dist/EmberPeak-$VERSION.zip" "$RUNNER_TEMP/app"
+          codesign --verify --strict "$RUNNER_TEMP/app/EmberPeak/EmberPeak.app"
+      # The runner's GPU is a virtual one that may not support everything the scene uses. That is no reason to hold back a
+      # release, so first find out whether it can draw at all.
+      - name: Try the GPU
+        id: gpu
+        continue-on-error: true
+        timeout-minutes: 5
+        run: '"$RUNNER_TEMP/app/EmberPeak/EmberPeak.app/Contents/MacOS/EmberPeak" --snapshot "$RUNNER_TEMP/scene.png" --size 1280x720'
+      - name: Check the start and the ending of every scene
+        if: steps.gpu.outcome == 'success'
+        timeout-minutes: 15
+        run: '"$RUNNER_TEMP/app/EmberPeak/EmberPeak.app/Contents/MacOS/EmberPeak" --check-start'
+      - name: Say that the check was skipped
+        if: steps.gpu.outcome != 'success'
+        run: echo "::warning::This runner could not draw the scene, so --check-start did not run."
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          {
+            if [ -n "$last" ]; then echo "Changes since $last:"; echo; git log --reverse --format='- %s' "$last..HEAD" | grep -v '^- Bump version' || true
+            else echo "The first release published here."; fi
+            echo
+            echo "Needs an Apple silicon Mac and macOS 15 or later. macOS blocks the first launch, because the app isn't registered with Apple: open it once, then click Open Anyway in System Settings > Privacy & Security. \"Read me first.txt\" in the zip has the details."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" "dist/EmberPeak-$VERSION.zip" --target "$GITHUB_SHA" --title "EmberPeak $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
