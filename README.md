@@ -10,6 +10,18 @@ All geometry, textures and motion are generated in code.
 | ![A campfire on a slope above wooded ridges, with the sun rising between mountains](docs/scene-sunrise.jpg) Sunrise Valley | ![A campfire and a tent seen from inside a dark cave, with a red peak above the clouds](docs/scene-cave.jpg) Cave Above the Clouds |
 | ![A campfire near a log cabin with lit windows, under the Milky Way](docs/scene-starlight.jpg) Cabin Under the Stars | ![A camp in a bright snowy valley with long tree shadows and a winding river](docs/scene-morning.jpg) Snowy Morning |
 
+## Download
+
+Get the zip from the [latest release](https://github.com/syaraf-az/EmberPeak/releases/latest). It needs an Apple silicon Mac
+and macOS 15 or later, though only macOS 27.2 has been tested.
+
+1. Unzip it and drag EmberPeak into Applications.
+2. Open it. macOS blocks it, because the app isn't registered with Apple; close the message.
+3. In System Settings > Privacy & Security, scroll down and click Open Anyway. You only do this once.
+
+It has no window: look for the flame icon in the menu bar. It also replaces your desktop picture with a matching still, see
+[Still wallpaper](#still-wallpaper).
+
 ## Build and run
 
 Needs an Apple silicon Mac and Xcode. Developed and tested only on macOS 27.2 with Xcode 27.3, on an M5 Max.
