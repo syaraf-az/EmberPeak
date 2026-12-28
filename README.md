@@ -1,9 +1,14 @@
 # EmberPeak
 
-A real-time 3D wallpaper for macOS: a campfire on a snowy cliff at dusk, cel-shaded. Swift + Metal, no dependencies.
+A real-time 3D wallpaper for macOS: a campfire in the snow, cel-shaded, in five scenes. Swift + Metal, no dependencies.
 All geometry, textures and motion are generated in code.
 
 ![A campfire on a snowy cliff at dusk, with cel-shaded mountains behind it](docs/screenshot.jpg)
+
+| | |
+|---|---|
+| ![A campfire on a slope above wooded ridges, with the sun rising between mountains](docs/scene-sunrise.jpg) Sunrise Valley | ![A campfire and a tent seen from inside a dark cave, with a red peak above the clouds](docs/scene-cave.jpg) Cave Above the Clouds |
+| ![A campfire near a log cabin with lit windows, under the Milky Way](docs/scene-starlight.jpg) Cabin Under the Stars | ![A camp in a bright snowy valley with long tree shadows and a winding river](docs/scene-morning.jpg) Snowy Morning |
 
 ## Build and run
 
